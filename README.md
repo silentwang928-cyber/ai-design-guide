@@ -6,17 +6,18 @@
 
 ---
 
-## 仓库结构（共享底座 + 媒介隔离 + 独立 Skill + 零依赖强门禁）
+## 仓库结构（25 个规范化文件 · 4 个 UI 场景 + 4 个 Slides 场景）
 
 | 路径 | 职责 |
 | :--- | :--- |
 | [FOUNDATION.md](./FOUNDATION.md) | **跨媒介共享视觉底座（纯叶节点）**：反廉价创作观、5–6 语义色角色、字号/字体安全、零 Emoji、1/4 缩略重心法与双门禁文化 |
 | **Web / App UI 域（`domains/ui/`）** | |
 | [domains/ui/GUIDE.md](./domains/ui/GUIDE.md) | UI 域核心规范：3 维风格坐标、6 条可机审 Web 工程底线、大屏氛围构图观与真浏览器复查铁关 |
-| [domains/ui/craft-vocabulary.md](./domains/ui/craft-vocabulary.md) | UI 中英文材质、光影、大屏构图、交互动效与零跳动加载工程词典 |
+| [domains/ui/craft-vocabulary.md](./domains/ui/craft-vocabulary.md) | UI 中英文材质、光影、大屏构图、视觉对齐、交互动效与零跳动加载工程词典 |
 | [domains/ui/scenes/reading-workbench.md](./domains/ui/scenes/reading-workbench.md) | UI 场景：知识阅读 / 笔记 / 备考工作台 |
 | [domains/ui/scenes/marketing-showcase.md](./domains/ui/scenes/marketing-showcase.md) | UI 场景：产品官网 / 作品集 / 叙事展示页 |
 | [domains/ui/scenes/dashboard-tool.md](./domains/ui/scenes/dashboard-tool.md) | UI 场景：高密度效率工具 / 后台 / 仪表盘 |
+| [domains/ui/scenes/agent-chat.md](./domains/ui/scenes/agent-chat.md) | UI 场景：AI Agent / 对话式工作台 |
 | **PPT / Slides 演示域（`domains/slides/`）** | |
 | [domains/slides/GUIDE.md](./domains/slides/GUIDE.md) | Slides 域核心规范：16:9 基准画布与安全区、投屏字号/防洗白底线、双轨输出（原生 `.pptx` / 1920×1080 HTML Deck）与双分辨率视觉验收 |
 | [domains/slides/craft-vocabulary.md](./domains/slides/craft-vocabulary.md) | Slides 投影安全构图、数据墨水（Data-Ink）图表与演示排版工艺词典 |

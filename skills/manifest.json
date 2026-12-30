@@ -12,6 +12,7 @@
         "domains/ui/scenes/reading-workbench.md": "scenes/reading-workbench.md",
         "domains/ui/scenes/marketing-showcase.md": "scenes/marketing-showcase.md",
         "domains/ui/scenes/dashboard-tool.md": "scenes/dashboard-tool.md",
+        "domains/ui/scenes/agent-chat.md": "scenes/agent-chat.md",
         "scripts/contrast.mjs": "scripts/contrast.mjs",
         "scripts/lint-ui.mjs": "scripts/lint-ui.mjs",
         "scripts/LICENSE.apple-design-skill": "scripts/LICENSE.apple-design-skill"

@@ -24,12 +24,13 @@ description: >-
 3. **颜色角色（5–6 角色，明暗成对）**：画布 / 表面 / 墨色 / 强调色 / 状态语义色（允许 `soft`/`ink`/`border` 变体），**全站组件一律走变量，禁止弹窗/卡片写死白底**。
 4. **字号 Token（5–6 档）**：定义 `--fs-xs` ~ `--fs-xl/2xl`，后续样式只用变量，**禁止散装裸像素与半像素**。
 5. **每屏唯一动效主角 + 画面构图**：明确视觉锚点与 1 处核心动效；大屏下通过氛围材质、层次景深或轻可视化微件撑起画面，**不留大片死白荒地，也不靠强塞文字凑满**。
+6. **增量精修防重写纪律**：优化既有界面时，仅按要求调整对齐、间距、圆角或指定局部模块，严禁擅自重写原有配色、文案或既有正常交互。
 
 ### 2. 编码期守住 6 条工程硬底线（客观可验收，不锁死创意）
-1. **双层对比度 + 暗色防穿帮**：明暗文字 **≥ 4.5:1**，控件边框 **≥ 3:1**（WCAG 1.4.11）；暗色下弹窗/输入框/卡片严禁硬编码白底或黑字。
+1. **双层对比度 + 暗色防穿帮**：明暗文字 **≥ 4.5:1**，交互控件边界 **≥ 3:1**（WCAG 1.4.11，静态容器优先用深浅表面阶梯与留白）；暗色下弹窗/输入框/卡片严禁硬编码白底或黑字。
 2. **字号与字体纪律**：统一走字号 Token；桌面正文 ≥ 13px、移动 ≥ 15px；数字/表格开启 `tabular-nums`；中文加粗标题避开 Windows `SimSun` 假粗体。
 3. **组件与语义清晰**：单区仅 1 个实心主按钮（开关/切换激活态不抢主按钮）；同语义用同一组件；分段控件不混放“模式”与“视图”；单套矢量图标（禁 Emoji 当 UI 图标）。
-4. **无障碍、滚位与零跳动加载**：热区移动 ≥ 44px / 桌面 ≥ 28px；清晰 `:focus-visible`；`tablist` 配方向键与 `tabpanel`；`scrollbar-gutter: stable` + `overscroll-behavior: contain`；异步媒体锁死 `aspect-ratio`（CLS = 0）且快网（`< 260ms`）防骨架闪烁；精细适配 `prefers-reduced-motion`（禁全局 `0.01ms` 粗暴重置）。
+4. **无障碍、滚位与零跳动加载**：热区移动 ≥ 44px / 桌面 ≥ 28px；清晰 `:focus-visible`；`tablist` 配方向键与 `tabpanel`；`scrollbar-gutter: stable` + `overscroll-behavior: contain`；悬停/聚焦位移 `0px`（预留粗体宽与透明边框）；异步媒体锁死 `aspect-ratio`（CLS = 0）且快网（`< 260ms`）防骨架闪烁；精细适配 `prefers-reduced-motion`（禁全局 `0.01ms` 粗暴重置）。
 5. **物理连续、单主角与零拖影**：容器高度/内容变化做平滑可打断缓冲；**严禁双层透明文字叠压拖影**；高频连按自动瞬达；**每屏最多 1 个动效主角**；严禁 `transition: all`。
 6. **反廉价，不反表现力**：杜绝无源霓虹、旋转流光边框、虚构数据与废话文案；用有物理/语义来源的光感、叠层景深、微纹理与克制可视化提升质感。
 
@@ -51,5 +52,6 @@ node "$HOME/.gemini/config/skills/ui-anti-slop/scripts/lint-ui.mjs" <目标.html
 - **知识阅读 / 笔记 / 备考工作台**：加载 [scenes/reading-workbench.md](../../domains/ui/scenes/reading-workbench.md)
 - **产品官网 / 作品集 / 叙事展示页**：加载 [scenes/marketing-showcase.md](../../domains/ui/scenes/marketing-showcase.md)
 - **效率工具 / 后台 / 仪表盘**：加载 [scenes/dashboard-tool.md](../../domains/ui/scenes/dashboard-tool.md)
+- **AI Agent / 对话式工作台**：加载 [scenes/agent-chat.md](../../domains/ui/scenes/agent-chat.md)
 - **需要精准材质/动效实现词**：按需查表 [craft-vocabulary.md](../../domains/ui/craft-vocabulary.md)
 - **外部辅助**：Apple 原生/消费参考 `apple-design`；现代 Web 原生 API 参考 `modern-web-guidance`。
