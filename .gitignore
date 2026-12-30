@@ -1,0 +1,39 @@
+# Privacy & Scope Guardrail: NEVER commit real personal decks, resumes, or deliverables
+*.pptx
+*.ppt
+*.potx
+*.ppsx
+*.key
+*.odp
+*.pdf
+*.docx
+*.doc
+*.rtf
+
+# Local scratch, rendered screenshots, and build outputs
+local/
+scratch/
+tmp/
+temp/
+output/
+out/
+dist/
+build/
+exports/
+renders/
+screenshots/
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+# OS / Editor / Node clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+node_modules/
+*.log
+.env
+.env.*
+
+# Note: Only synthetic, PII-free sample assets explicitly allowlisted after review may be tracked.

@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "skills": {
+    "ui-anti-slop": {
+      "domain": "ui",
+      "entry": "skills/ui-anti-slop/SKILL.md",
+      "files": {
+        "skills/ui-anti-slop/SKILL.md": "SKILL.md",
+        "FOUNDATION.md": "references/FOUNDATION.md",
+        "domains/ui/GUIDE.md": "references/GUIDE.md",
+        "domains/ui/craft-vocabulary.md": "references/craft-vocabulary.md",
+        "domains/ui/scenes/reading-workbench.md": "scenes/reading-workbench.md",
+        "domains/ui/scenes/marketing-showcase.md": "scenes/marketing-showcase.md",
+        "domains/ui/scenes/dashboard-tool.md": "scenes/dashboard-tool.md",
+        "scripts/contrast.mjs": "scripts/contrast.mjs",
+        "scripts/lint-ui.mjs": "scripts/lint-ui.mjs",
+        "scripts/LICENSE.apple-design-skill": "scripts/LICENSE.apple-design-skill"
+      },
+      "legacyRemove": [
+        "references/UI设计规范与去AI味指南.md"
+      ]
+    },
+    "slide-craft": {
+      "domain": "slides",
+      "entry": "skills/slide-craft/SKILL.md",
+      "files": {
+        "skills/slide-craft/SKILL.md": "SKILL.md",
+        "FOUNDATION.md": "references/FOUNDATION.md",
+        "domains/slides/GUIDE.md": "references/GUIDE.md",
+        "domains/slides/craft-vocabulary.md": "references/craft-vocabulary.md",
+        "domains/slides/scenes/defense-review.md": "scenes/defense-review.md",
+        "domains/slides/scenes/executive-proposal.md": "scenes/executive-proposal.md",
+        "domains/slides/scenes/keynote-showcase.md": "scenes/keynote-showcase.md",
+        "domains/slides/scenes/workshop-talk.md": "scenes/workshop-talk.md",
+        "scripts/contrast.mjs": "scripts/contrast.mjs",
+        "scripts/lint-slides.mjs": "scripts/lint-slides.mjs",
+        "scripts/LICENSE.apple-design-skill": "scripts/LICENSE.apple-design-skill"
+      },
+      "legacyRemove": []
+    }
+  }
+}
