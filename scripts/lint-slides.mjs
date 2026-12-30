@@ -1,21 +1,21 @@
 #!/usr/bin/env node
 /**
- * lint-slides.mjs — 团队演示文稿（PPTX / HTML / Marp·Slidev MD）工程底线静态体检脚本（零依赖，Node 18+）
+ * lint-slides.mjs — 团队演示文稿（原生 .pptx 为主，兼容 HTML / Marp·Slidev MD）工程底线静态体检脚本（零依赖，Node 18+）
  *
  * 用法：
  *   node scripts/lint-slides.mjs <deck.pptx|deck.html|deck.md> [--mode projection|screen] [--min-body-pt 18] [--max-words 120] [--allow-4-3] [--json]
  *
  * 10 项可机器验收检查：
  *   1. aspect-ratio             16:9 画布比例与尺寸规范（标记旧版 10×5.625 in 换算提醒；--allow-4-3 可豁免 4:3）
- *   2. cjk-font-safety          CJK 字体安全（[FAIL] SimSun/NSimSun/宋体；[WARN] 缺失东亚字体 a:ea 或纯 macOS 字体无回退）
- *   3. font-size-floor          %H 归一化字号底线（PPTX <10pt FAIL、<min-body-pt 按模式 WARN/FAIL；HTML <14px 或半像素 FAIL）
- *   4. contrast-projection      投影/屏显双层对比度（复用 ./contrast.mjs：projection 文字 >=5.5:1 / 建议 >=7.0:1，非文字 >=3.0:1）
+ *   2. cjk-font-safety          CJK 字体安全（[FAIL] SimSun/NSimSun/宋体；[WARN] 缺失东亚字体 a:ea 或纯 macOS 字体无回退，覆盖文本框与表格）
+ *   3. font-size-floor          %H 归一化字号底线（PPTX 文本框与 <a:tbl> 表格 <10pt FAIL、<min-body-pt 按模式 WARN/FAIL；HTML <14px 或半像素 FAIL）
+ *   4. contrast-projection      投影/屏显双层对比度（复用 ./contrast.mjs：projection 文字 >=5.5:1 / 建议 >=7.0:1，非文字 >=3.0:1，覆盖表格）
  *   5. safe-zone-margin         安全区与画布溢出（PPTX 越界 FAIL；核心文本落入外缘 4% 或底部 10% 危险带 WARN，豁免页脚/页码）
- *   6. text-overlap-heuristic   PPTX 文本框 AABB 碰撞重叠启发式检测（WARN）
- *   7. slide-density            单页字数（中文字 + 英文词）与项目符号密度（排除演讲备注与 <!-- @slide-appendix -->）
- *   8. anti-slop-and-projector  反廉价与投影失效工艺（[FAIL] 标题/要点彩色 Emoji、3D 图表 XML；[WARN] backdrop-filter / transition:all / <svg><text> / 标题装饰下划线）
+ *   6. text-overlap-heuristic   PPTX 文本框垂直爆框估算（极端爆框 FAIL / 偏紧 WARN）、表格窄列劈断数值提醒与 AABB 碰撞重叠检测（WARN）
+ *   7. slide-density            单页字数（中文字 + 英文词）、项目符号密度与表格行列预算（排除演讲备注与 <!-- @slide-appendix -->）
+ *   8. anti-slop-and-projector  反廉价与去卡片化（[FAIL] Emoji、3D 图表；[WARN] 投影滥用 <a:outerShdw>、色块+硬框双叠、卡片墙 >50%、空心巨卡、ASCII 下标/文件前缀、标题下划线）
  *   9. style-sprawl             样式蔓延控制（>3 字体家族或 >8 非主题色 WARN）
- *  10. placeholders-and-blanks  占位符残留（Lorem ipsum / Click to add / TBD / TODO）、虚假数据味（99.9% WARN）与空白页（FAIL）
+ *  10. placeholders-and-blanks  占位符残留（Lorem ipsum / Click to add / TBD / TODO / ____ / __X__）、虚假数据味（99.9% WARN）与空白页（FAIL）
  *
  * 退出码：
  *   0 = 0 项 [FAIL]（允许存在 [WARN]）
@@ -113,7 +113,19 @@ const PLACEHOLDER_REGEXES = [
   { label: '中文占位标记', re: /\[(?:待补充|待填|必填|占位|待定)\]/ },
   { label: '英文占位标记', re: /\[(?:placeholder|insert\s+[^\]]+)\]/i },
   { label: '模板插值占位', re: /\{\{\s*(?:title|subtitle|content|placeholder|todo)\s*\}\}/i },
+  { label: '下划线空白占位符', re: /_{3,}/ },
 ];
+
+const PYTHON_DUNDERS = new Set([
+  'init', 'new', 'del', 'repr', 'str', 'len', 'call', 'iter', 'next', 'enter', 'exit',
+  'name', 'main', 'file', 'dict', 'doc', 'all', 'eq', 'lt', 'le', 'gt', 'ge', 'ne',
+  'hash', 'bool', 'add', 'sub', 'mul', 'getitem', 'setitem', 'contains',
+]);
+
+const MONOSPACE_FONT_RE = /(?:mono|consolas|courier|menlo|monaco|fira\s*code|cascadia|jetbrains|inconsolata|hack|source\s*code)/i;
+const RAW_MATH_SUBSCRIPT_RE = /(?:[στμηΔλωαβγΦφ]_[A-Za-z0-9]{1,4}\b|\b[FTVIKRPM]_[a-zA-Z0-9]{1,2}\b)/g;
+const RAW_FILENAME_PREFIX_RE = /(?:^|[\s（(【\[])\d{2,3}_\s*[\u4e00-\u9fff]/g;
+const SIGNED_NUM_SERIES_RE = /-\d+(?:\.\d+)?(?:\s*\/\s*[+-]?\d+(?:\.\d+)?)+/;
 
 const FAKE_STAT_RE = /(?:99\.9+%|100%\s*(?:成功|满意|覆盖|准确率|提升)|\b10x\b|10\s*倍提升)/gi;
 
@@ -402,12 +414,97 @@ function extractEmojis(text) {
   return [...new Set((text || '').match(EMOJI_RE) || [])];
 }
 
-function findPlaceholders(text) {
+function findPlaceholders(text, format = 'pptx') {
   const hits = [];
+  const target = format === 'markdown' ? String(text || '').replace(/^\s*_{3,}\s*$/gm, ' ') : String(text || '');
   for (const p of PLACEHOLDER_REGEXES) {
-    if (p.re.test(text)) hits.push(p.label);
+    if (p.re.test(target)) hits.push(p.label);
+  }
+  if (format !== 'markdown') {
+    for (const m of target.matchAll(/__([\u4e00-\u9fffA-Za-z0-9]{1,8})__/g)) {
+      if (!PYTHON_DUNDERS.has(m[1].toLowerCase())) {
+        hits.push(`双下划线占位/Markdown残留(${m[0]})`);
+        break;
+      }
+    }
   }
   return hits;
+}
+
+function findRawNotationLeaks(text) {
+  const raw = String(text || '');
+  const subs = [...new Set((raw.match(RAW_MATH_SUBSCRIPT_RE) || []).map((s) => s.trim()))];
+  const prefixes = [...new Set((raw.match(RAW_FILENAME_PREFIX_RE) || []).map((s) => s.trim()))];
+  return { subs, prefixes };
+}
+
+function estimateRunVisualWidthPt(text, pt) {
+  let w = 0;
+  for (const ch of String(text || '')) {
+    if (/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/.test(ch)) {
+      w += pt * 1.02;
+    } else if (/\s/.test(ch)) {
+      w += pt * 0.30;
+    } else if (/[A-ZMW@#%&+=×÷≥≤±—–]/.test(ch)) {
+      w += pt * 0.66;
+    } else {
+      w += pt * 0.56;
+    }
+  }
+  return w;
+}
+
+function estimateTextBoxMetrics(sh, slideHeightPt) {
+  if (!sh.box || sh.box.cx <= 0 || sh.box.cy <= 0 || !sh.paragraphs || sh.paragraphs.length === 0) {
+    return null;
+  }
+  const boxWpt = sh.box.cx / EMU_PER_PT;
+  const boxHpt = sh.box.cy / EMU_PER_PT;
+  const insets = sh.insets || { l: 91440, r: 91440, t: 45720, b: 45720 };
+  const availWpt = Math.max(boxWpt - (insets.l + insets.r) / EMU_PER_PT, boxWpt * 0.65);
+  const availHpt = Math.max(boxHpt - (insets.t + insets.b) / EMU_PER_PT, boxHpt * 0.65);
+  const fallbackPt = ['title', 'ctrTitle'].includes(sh.phType) ? 28 : 18;
+
+  let totalLines = 0;
+  let estHeightPt = 0;
+  const nonEmptyParas = sh.paragraphs.filter((p) => p.text.trim().length > 0);
+  if (nonEmptyParas.length === 0) return null;
+
+  for (let idx = 0; idx < nonEmptyParas.length; idx += 1) {
+    const p = nonEmptyParas[idx];
+    let maxPt = 0;
+    // 支持段内 <a:br/> 强制换行分段计算
+    let segWidth = 0;
+    let paraLines = 0;
+    for (const seg of p.segments) {
+      if (seg.br) {
+        paraLines += Math.max(1, Math.ceil(segWidth / Math.max(availWpt, 24)));
+        segWidth = 0;
+        continue;
+      }
+      const pt = seg.pt || fallbackPt;
+      if (pt > maxPt) maxPt = pt;
+      segWidth += estimateRunVisualWidthPt(seg.text, pt);
+    }
+    paraLines += Math.max(1, Math.ceil(segWidth / Math.max(availWpt, 24)));
+    if (maxPt <= 0) maxPt = fallbackPt;
+
+    const lineHeightPt = p.lnSpcPts ? p.lnSpcPts : maxPt * (p.lnSpcMult || 1.18);
+    totalLines += paraLines;
+    estHeightPt += (idx > 0 ? p.spcBefPt : 0) + paraLines * lineHeightPt + (idx < nonEmptyParas.length - 1 ? p.spcAftPt : 0);
+  }
+
+  return {
+    boxWpt,
+    boxHpt,
+    availWpt,
+    availHpt,
+    totalLines,
+    estHeightPt,
+    rawRatio: estHeightPt / Math.max(boxHpt, 1),
+    availRatio: estHeightPt / Math.max(availHpt, 1),
+    scaleToRef: REF_HEIGHT_PT / slideHeightPt,
+  };
 }
 
 function findFakeStats(text) {
@@ -815,9 +912,144 @@ function analyzePptx(buf, options) {
     let graphicFrameCount = 0;
     let slideExplicitEaFound = false;
 
+    const parseTxBody = (txBodyInner, defaultInsets = { l: 91440, r: 91440, t: 45720, b: 45720 }) => {
+      const runs = [];
+      const paragraphs = [];
+      const paragraphTexts = [];
+      let bulletCount = 0;
+      let insets = { ...defaultInsets };
+      let autoFit = 'none';
+      let monoRuns = 0;
+      let fontNamedRuns = 0;
+
+      if (!txBodyInner) {
+        return { runs, paragraphs, fullText: '', bulletCount, insets, autoFit, isMonospace: false };
+      }
+
+      const bodyPr = findElements(txBodyInner, 'a:bodyPr')[0];
+      if (bodyPr) {
+        const ba = bodyPr.attrs;
+        if (ba.lIns !== undefined && Number.isFinite(Number(ba.lIns))) insets.l = Number(ba.lIns);
+        if (ba.rIns !== undefined && Number.isFinite(Number(ba.rIns))) insets.r = Number(ba.rIns);
+        if (ba.tIns !== undefined && Number.isFinite(Number(ba.tIns))) insets.t = Number(ba.tIns);
+        if (ba.bIns !== undefined && Number.isFinite(Number(ba.bIns))) insets.b = Number(ba.bIns);
+        if (/<a:spAutoFit\b/i.test(bodyPr.inner)) autoFit = 'spAutoFit';
+        else if (/<a:normAutofit\b/i.test(bodyPr.inner)) autoFit = 'normAutofit';
+      }
+
+      const paras = findElements(txBodyInner, 'a:p');
+      const nonEmptyParaInfos = [];
+
+      for (const p of paras) {
+        const pPr = findElements(p.inner, 'a:pPr')[0];
+        const pPrInner = pPr ? pPr.inner : '';
+        const pPrAttrs = pPr ? pPr.attrs : {};
+        const hasBuNone = /<a:buNone\b/i.test(pPrInner);
+        const hasExplicitBullet = !hasBuNone && /<a:(?:buChar|buAutoNum|buBlip)\b/i.test(pPrInner);
+        const hasLvl = pPrAttrs.lvl !== undefined && !hasBuNone;
+
+        const defRPr = pPr ? findElements(pPrInner, 'a:defRPr')[0] : null;
+        const defSz = defRPr && defRPr.attrs.sz ? parseInt(defRPr.attrs.sz, 10) : null;
+        const defFill = defRPr ? extractSolidFillColor(defRPr.inner, schemeColors, clrMap) : null;
+
+        let lnSpcMult = null;
+        let lnSpcPts = null;
+        const lnSpc = pPr ? findElements(pPrInner, 'a:lnSpc')[0] : null;
+        if (lnSpc) {
+          const pctM = lnSpc.inner.match(/<a:spcPct\b[^>]*val=["'](\d+)["']/i);
+          const ptsM = lnSpc.inner.match(/<a:spcPts\b[^>]*val=["'](\d+)["']/i);
+          if (pctM) lnSpcMult = parseInt(pctM[1], 10) / 100000;
+          if (ptsM) lnSpcPts = parseInt(ptsM[1], 10) / 100;
+        }
+        const spcBef = pPr ? findElements(pPrInner, 'a:spcBef')[0] : null;
+        const spcAft = pPr ? findElements(pPrInner, 'a:spcAft')[0] : null;
+        const spcBefM = spcBef ? spcBef.inner.match(/<a:spcPts\b[^>]*val=["'](\d+)["']/i) : null;
+        const spcAftM = spcAft ? spcAft.inner.match(/<a:spcPts\b[^>]*val=["'](\d+)["']/i) : null;
+        const spcBefPt = spcBefM ? parseInt(spcBefM[1], 10) / 100 : 0;
+        const spcAftPt = spcAftM ? parseInt(spcAftM[1], 10) / 100 : 0;
+
+        const textUnits = findDirectChildren(p.inner, new Set(['a:r', 'a:fld', 'a:br']));
+        let paraText = '';
+        const segments = [];
+
+        for (const unit of textUnits) {
+          if (unit.tag === 'a:br') {
+            segments.push({ br: true });
+            continue;
+          }
+          const tNodes = findElements(unit.inner, 'a:t');
+          const unitText = tNodes.map((t) => decodeXmlEntities(t.inner)).join('');
+          if (!unitText) continue;
+          paraText += unitText;
+
+          const rPr = findElements(unit.inner, 'a:rPr')[0];
+          const rSz = rPr && rPr.attrs.sz ? parseInt(rPr.attrs.sz, 10) : defSz;
+          const rFill = (rPr ? extractSolidFillColor(rPr.inner, schemeColors, clrMap) : null) || defFill;
+          const latM = rPr ? rPr.inner.match(/<a:latin\b[^>]*typeface=["']([^"']*)["']/i) : null;
+          const eaM = rPr ? rPr.inner.match(/<a:ea\b[^>]*typeface=["']([^"']*)["']/i) : null;
+          const csM = rPr ? rPr.inner.match(/<a:cs\b[^>]*typeface=["']([^"']*)["']/i) : null;
+
+          const latFont = latM ? resolveThemeFontAlias(decodeXmlEntities(latM[1]).trim(), themeFonts) : '';
+          const eaFont = eaM ? resolveThemeFontAlias(decodeXmlEntities(eaM[1]).trim(), themeFonts) : '';
+          const csFont = csM ? resolveThemeFontAlias(decodeXmlEntities(csM[1]).trim(), themeFonts) : '';
+
+          if (eaFont) slideExplicitEaFound = true;
+          if (latFont) {
+            fontNamedRuns += 1;
+            if (MONOSPACE_FONT_RE.test(latFont)) monoRuns += 1;
+          }
+          for (const fn of [latFont, eaFont, csFont]) {
+            if (!fn) continue;
+            allFontFamilies.add(fn);
+            if (SIMSUN_RE.test(fn)) simsunHits.push(`第 ${slideNum} 页 (${fn})`);
+            if (isMacOsOnlyCjkFont(fn) && !hasEmbeddedFonts) macOnlyFontHits.push(`第 ${slideNum} 页 (${fn})`);
+          }
+
+          const pt = rSz ? rSz / 100 : null;
+          runs.push({
+            text: unitText,
+            szHundredths: rSz,
+            pt,
+            fill: rFill,
+            latFont,
+            eaFont,
+          });
+          segments.push({ br: false, text: unitText, pt });
+        }
+
+        const trimmed = paraText.trim();
+        if (trimmed) {
+          paragraphTexts.push(trimmed);
+          paragraphs.push({ text: trimmed, segments, lnSpcMult, lnSpcPts, spcBefPt, spcAftPt });
+          const startsWithBulletGlyph = /^(?:[-•·▪▸–—*]|\d+[.)、])\s*/.test(trimmed);
+          nonEmptyParaInfos.push({ trimmed, hasExplicitBullet, hasLvl, startsWithBulletGlyph });
+        }
+      }
+
+      for (const pi of nonEmptyParaInfos) {
+        if (
+          pi.hasExplicitBullet ||
+          pi.hasLvl ||
+          (nonEmptyParaInfos.length >= 2 && pi.startsWithBulletGlyph)
+        ) {
+          bulletCount += 1;
+        }
+      }
+
+      return {
+        runs,
+        paragraphs,
+        fullText: paragraphTexts.join('\n').trim(),
+        bulletCount,
+        insets,
+        autoFit,
+        isMonospace: fontNamedRuns > 0 && monoRuns / fontNamedRuns >= 0.6,
+      };
+    };
+
     const spTree = findElements(slideXml, 'p:spTree')[0];
     const walkContainer = (containerInner, grpTransform) => {
-      const children = findDirectChildren(containerInner, new Set(['p:sp', 'p:pic', 'p:graphicFrame', 'p:grpSp']));
+      const children = findDirectChildren(containerInner, new Set(['p:sp', 'p:pic', 'p:graphicFrame', 'p:grpSp', 'p:cxnSp']));
       for (const node of children) {
         if (node.tag === 'p:grpSp') {
           const grpSpPr = findElements(node.inner, 'p:grpSpPr')[0];
@@ -837,25 +1069,91 @@ function analyzePptx(buf, options) {
           continue;
         }
 
+        if (node.tag === 'p:cxnSp') {
+          const spPr = findElements(node.inner, 'p:spPr')[0];
+          const box = transformBox(spPr ? extractXfrm(spPr.inner) : null, grpTransform);
+          const hasOuterShadow = Boolean(spPr && /<a:outerShdw\b/i.test(spPr.inner));
+          let lineFill = null;
+          if (spPr) {
+            const ln = findDirectChildren(spPr.inner, new Set(['a:ln']))[0];
+            if (ln) lineFill = extractSolidFillColor(ln.inner, schemeColors, clrMap);
+          }
+          shapes.push({
+            kind: 'cxnSp',
+            box,
+            lineFill,
+            hasOuterShadow,
+            text: '',
+            phType: '',
+            runs: [],
+            paragraphs: [],
+            bulletCount: 0,
+          });
+          continue;
+        }
+
         if (node.tag === 'p:pic') {
           picCount += 1;
           const spPr = findElements(node.inner, 'p:spPr')[0];
           const box = transformBox(spPr ? extractXfrm(spPr.inner) : null, grpTransform);
-          shapes.push({ kind: 'pic', box, text: '', phType: '', runs: [], bulletCount: 0 });
+          const hasOuterShadow = Boolean(spPr && /<a:outerShdw\b/i.test(spPr.inner));
+          shapes.push({ kind: 'pic', box, hasOuterShadow, text: '', phType: '', runs: [], paragraphs: [], bulletCount: 0 });
           continue;
         }
 
         if (node.tag === 'p:graphicFrame') {
           graphicFrameCount += 1;
           const xfrmBox = transformBox(extractXfrm(node.inner), grpTransform);
-          const textParts = [...node.inner.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)].map((m) => decodeXmlEntities(m[1]));
+          const tblNode = findElements(node.inner, 'a:tbl')[0];
+          let tableData = null;
+          let frameText = '';
+          const frameRuns = [];
+
+          if (tblNode) {
+            const gridCols = [...tblNode.inner.matchAll(/<a:gridCol\b[^>]*w=["'](\d+)["']/gi)].map((m) => Number(m[1]));
+            const trNodes = findElements(tblNode.inner, 'a:tr');
+            const cells = [];
+            let maxCols = gridCols.length;
+            const cellTexts = [];
+
+            for (let rIdx = 0; rIdx < trNodes.length; rIdx += 1) {
+              const tcNodes = findElements(trNodes[rIdx].inner, 'a:tc');
+              if (tcNodes.length > maxCols) maxCols = tcNodes.length;
+              for (let cIdx = 0; cIdx < tcNodes.length; cIdx += 1) {
+                const tc = tcNodes[cIdx];
+                const tcPr = findElements(tc.inner, 'a:tcPr')[0];
+                const cellFill = tcPr ? extractSolidFillColor(tcPr.inner, schemeColors, clrMap) : null;
+                const cellTxBody = findElements(tc.inner, 'a:txBody')[0];
+                const parsed = parseTxBody(cellTxBody ? cellTxBody.inner : '', { l: 91440, r: 91440, t: 45720, b: 45720 });
+                if (parsed.fullText) cellTexts.push(parsed.fullText);
+                frameRuns.push(...parsed.runs);
+                cells.push({
+                  row: rIdx,
+                  col: cIdx,
+                  colWidthEmu: gridCols[cIdx] || (xfrmBox && maxCols > 0 ? xfrmBox.cx / maxCols : 0),
+                  fill: cellFill,
+                  text: parsed.fullText,
+                  runs: parsed.runs,
+                  isMonospace: parsed.isMonospace,
+                });
+              }
+            }
+            frameText = cellTexts.join(' ').trim();
+            tableData = { rows: trNodes.length, cols: maxCols, gridCols, cells };
+          } else {
+            const textParts = [...node.inner.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)].map((m) => decodeXmlEntities(m[1]));
+            frameText = textParts.join(' ').trim();
+          }
+
           shapes.push({
             kind: 'graphicFrame',
             box: xfrmBox,
-            text: textParts.join(' ').trim(),
+            text: frameText,
             phType: '',
-            runs: [],
+            runs: frameRuns,
+            paragraphs: [],
             bulletCount: 0,
+            tableData,
           });
           continue;
         }
@@ -870,6 +1168,10 @@ function analyzePptx(buf, options) {
           const spPr = findElements(node.inner, 'p:spPr')[0];
           const rawBox = spPr ? extractXfrm(spPr.inner) : null;
           const box = transformBox(rawBox, grpTransform);
+          const prstM = spPr ? spPr.inner.match(/<a:prstGeom\b[^>]*prst=["']([^"']+)["']/i) : null;
+          const prstGeom = prstM ? prstM[1] : '';
+          const hasOuterShadow = Boolean(spPr && /<a:outerShdw\b/i.test(spPr.inner));
+
           // 区分形状自身填充（不能把 <a:ln><a:solidFill> 误当成形状底色！）
           let shapeFill = null;
           let lineFill = null;
@@ -885,97 +1187,24 @@ function analyzePptx(buf, options) {
           }
 
           const txBody = findElements(node.inner, 'p:txBody')[0];
-          const runs = [];
-          const paragraphTexts = [];
-          let bulletCount = 0;
+          const parsed = parseTxBody(txBody ? txBody.inner : '');
 
-          if (txBody) {
-            const paras = findElements(txBody.inner, 'a:p');
-            const nonEmptyParaInfos = [];
-
-            for (const p of paras) {
-              const pPr = findElements(p.inner, 'a:pPr')[0];
-              const pPrInner = pPr ? pPr.inner : '';
-              const pPrAttrs = pPr ? pPr.attrs : {};
-              const hasBuNone = /<a:buNone\b/i.test(pPrInner);
-              const hasExplicitBullet = !hasBuNone && /<a:(?:buChar|buAutoNum|buBlip)\b/i.test(pPrInner);
-              const hasLvl = pPrAttrs.lvl !== undefined && !hasBuNone;
-
-              const defRPr = pPr ? findElements(pPrInner, 'a:defRPr')[0] : null;
-              const defSz = defRPr && defRPr.attrs.sz ? parseInt(defRPr.attrs.sz, 10) : null;
-              const defFill = defRPr ? extractSolidFillColor(defRPr.inner, schemeColors, clrMap) : null;
-
-              const rNodes = findElements(p.inner, 'a:r');
-              const fldNodes = findElements(p.inner, 'a:fld');
-              const textUnits = [...rNodes, ...fldNodes];
-              let paraText = '';
-
-              for (const unit of textUnits) {
-                const tNodes = findElements(unit.inner, 'a:t');
-                const unitText = tNodes.map((t) => decodeXmlEntities(t.inner)).join('');
-                if (!unitText) continue;
-                paraText += unitText;
-
-                const rPr = findElements(unit.inner, 'a:rPr')[0];
-                const rSz = rPr && rPr.attrs.sz ? parseInt(rPr.attrs.sz, 10) : defSz;
-                const rFill = (rPr ? extractSolidFillColor(rPr.inner, schemeColors, clrMap) : null) || defFill;
-                const latM = rPr ? rPr.inner.match(/<a:latin\b[^>]*typeface=["']([^"']*)["']/i) : null;
-                const eaM = rPr ? rPr.inner.match(/<a:ea\b[^>]*typeface=["']([^"']*)["']/i) : null;
-                const csM = rPr ? rPr.inner.match(/<a:cs\b[^>]*typeface=["']([^"']*)["']/i) : null;
-
-                const latFont = latM ? resolveThemeFontAlias(decodeXmlEntities(latM[1]).trim(), themeFonts) : '';
-                const eaFont = eaM ? resolveThemeFontAlias(decodeXmlEntities(eaM[1]).trim(), themeFonts) : '';
-                const csFont = csM ? resolveThemeFontAlias(decodeXmlEntities(csM[1]).trim(), themeFonts) : '';
-
-                if (eaFont) slideExplicitEaFound = true;
-                for (const fn of [latFont, eaFont, csFont]) {
-                  if (!fn) continue;
-                  allFontFamilies.add(fn);
-                  if (SIMSUN_RE.test(fn)) simsunHits.push(`第 ${slideNum} 页 (${fn})`);
-                  if (isMacOsOnlyCjkFont(fn) && !hasEmbeddedFonts) macOnlyFontHits.push(`第 ${slideNum} 页 (${fn})`);
-                }
-
-                runs.push({
-                  text: unitText,
-                  szHundredths: rSz,
-                  pt: rSz ? rSz / 100 : null,
-                  fill: rFill,
-                  latFont,
-                  eaFont,
-                });
-              }
-
-              const trimmed = paraText.trim();
-              if (trimmed) {
-                paragraphTexts.push(trimmed);
-                const startsWithBulletGlyph = /^(?:[-•·▪▸–—*]|\d+[.)、])\s*/.test(trimmed);
-                nonEmptyParaInfos.push({ trimmed, hasExplicitBullet, hasLvl, startsWithBulletGlyph });
-              }
-            }
-
-            // 统计项目符号条数
-            for (const pi of nonEmptyParaInfos) {
-              if (
-                pi.hasExplicitBullet ||
-                pi.hasLvl ||
-                (nonEmptyParaInfos.length >= 2 && pi.startsWithBulletGlyph)
-              ) {
-                bulletCount += 1;
-              }
-            }
-          }
-
-          const fullText = paragraphTexts.join('\n').trim();
           shapes.push({
             kind: 'sp',
             name: spName,
             phType,
+            prstGeom,
             box,
             shapeFill,
             lineFill,
-            text: fullText,
-            runs,
-            bulletCount,
+            hasOuterShadow,
+            text: parsed.fullText,
+            runs: parsed.runs,
+            paragraphs: parsed.paragraphs,
+            insets: parsed.insets,
+            autoFit: parsed.autoFit,
+            isMonospace: parsed.isMonospace,
+            bulletCount: parsed.bulletCount,
           });
         }
       }
@@ -1115,26 +1344,45 @@ function analyzePptx(buf, options) {
     return inBottomStrip && looksLikeMeta;
   };
 
-  // Check 3: font-size-floor (%H 归一化)
+  // Check 3: font-size-floor (%H 归一化，覆盖普通文本框与 <a:tbl> 表格单元格)
   {
     const microFails = [];
     const bodyBelowFloor = [];
+    const tableMinPt = Math.min(options.minBodyPt, 14);
     for (const sl of slides) {
       for (const sh of sl.shapes) {
-        if (sh.kind !== 'sp' || !sh.text) continue;
-        const isMeta = isFooterOrMetaShape(sh);
-        for (const r of sh.runs) {
-          if (!r.pt || !r.text.trim()) continue;
-          const pctH = (r.pt / slideHeightPt) * 100;
-          const equivPt = r.pt * (REF_HEIGHT_PT / slideHeightPt);
-          if (equivPt < 10 - 0.01) {
-            microFails.push(
-              `第 ${sl.slideNum} 页「${snippet(r.text, 16)}」${r.pt.toFixed(1)}pt（折合标准画布 ${equivPt.toFixed(1)}pt / ${pctH.toFixed(2)}%H < 10pt 硬底线）`,
-            );
-          } else if (!isMeta && equivPt < options.minBodyPt - 0.01) {
-            bodyBelowFloor.push(
-              `第 ${sl.slideNum} 页「${snippet(r.text, 16)}」${r.pt.toFixed(1)}pt（折合 ${equivPt.toFixed(1)}pt / ${pctH.toFixed(2)}%H < 正文底线 ${options.minBodyPt}pt）`,
-            );
+        if (sh.kind === 'sp' && sh.text) {
+          const isMeta = isFooterOrMetaShape(sh);
+          for (const r of sh.runs) {
+            if (!r.pt || !r.text.trim()) continue;
+            const pctH = (r.pt / slideHeightPt) * 100;
+            const equivPt = r.pt * (REF_HEIGHT_PT / slideHeightPt);
+            if (equivPt < 10 - 0.01) {
+              microFails.push(
+                `第 ${sl.slideNum} 页「${snippet(r.text, 16)}」${r.pt.toFixed(1)}pt（折合标准画布 ${equivPt.toFixed(1)}pt / ${pctH.toFixed(2)}%H < 10pt 硬底线）`,
+              );
+            } else if (!isMeta && equivPt < options.minBodyPt - 0.01) {
+              bodyBelowFloor.push(
+                `第 ${sl.slideNum} 页「${snippet(r.text, 16)}」${r.pt.toFixed(1)}pt（折合 ${equivPt.toFixed(1)}pt / ${pctH.toFixed(2)}%H < 正文底线 ${options.minBodyPt}pt）`,
+              );
+            }
+          }
+        } else if (sh.kind === 'graphicFrame' && sh.tableData) {
+          for (const cell of sh.tableData.cells) {
+            for (const r of cell.runs) {
+              if (!r.pt || !r.text.trim()) continue;
+              const pctH = (r.pt / slideHeightPt) * 100;
+              const equivPt = r.pt * (REF_HEIGHT_PT / slideHeightPt);
+              if (equivPt < 10 - 0.01) {
+                microFails.push(
+                  `第 ${sl.slideNum} 页表格(${cell.row + 1},${cell.col + 1})「${snippet(r.text, 14)}」${r.pt.toFixed(1)}pt（折合 ${equivPt.toFixed(1)}pt / ${pctH.toFixed(2)}%H < 10pt 硬底线）`,
+                );
+              } else if (equivPt < tableMinPt - 0.01) {
+                bodyBelowFloor.push(
+                  `第 ${sl.slideNum} 页表格(${cell.row + 1},${cell.col + 1})「${snippet(r.text, 14)}」${r.pt.toFixed(1)}pt（折合 ${equivPt.toFixed(1)}pt < 表格底线 ${tableMinPt}pt）`,
+                );
+              }
+            }
           }
         }
       }
@@ -1146,7 +1394,7 @@ function analyzePptx(buf, options) {
           'font-size-floor',
           '3. %H 归一化字号底线',
           'fail',
-          `检测到 ${microFails.length} 处 < 10pt（< 1.85%H）微缩字${bodyBelowFloor.length ? `，另有 ${bodyBelowFloor.length} 处低于正文底线 ${options.minBodyPt}pt` : ''}`,
+          `检测到 ${microFails.length} 处 < 10pt（< 1.85%H）微缩字${bodyBelowFloor.length ? `，另有 ${bodyBelowFloor.length} 处低于正文/表格底线` : ''}`,
           [...microFails.slice(0, 6), ...bodyBelowFloor.slice(0, 4)],
         ),
       );
@@ -1157,7 +1405,7 @@ function analyzePptx(buf, options) {
           'font-size-floor',
           '3. %H 归一化字号底线',
           status,
-          `${options.mode === 'projection' ? '投屏模式下' : '屏显模式下'}检测到 ${bodyBelowFloor.length} 处非页脚正文低于 ${options.minBodyPt}pt（%H 归一化）`,
+          `${options.mode === 'projection' ? '投屏模式下' : '屏显模式下'}检测到 ${bodyBelowFloor.length} 处非页脚正文/表格字低于底线（正文 >= ${options.minBodyPt}pt，表格 >= ${tableMinPt}pt）`,
           bodyBelowFloor.slice(0, 8),
         ),
       );
@@ -1167,7 +1415,7 @@ function analyzePptx(buf, options) {
           'font-size-floor',
           '3. %H 归一化字号底线',
           'pass',
-          `全部字号符合 %H 归一化底线（微缩字 >= 10pt，正文 >= ${options.minBodyPt}pt）`,
+          `全部文本框与表格字号符合 %H 归一化底线（微缩字 >= 10pt，正文 >= ${options.minBodyPt}pt，表格 >= ${tableMinPt}pt）`,
         ),
       );
     }
@@ -1191,11 +1439,43 @@ function analyzePptx(buf, options) {
       contrastWarns.push(`主题默认文字 ${defaultTx.hex} on ${defaultBg.hex} 对比度 ${baseRatio.toFixed(2)}:1（亮室投影建议 >= 7.0:1）`);
     }
 
-    // 4b) 逐页文本与框线
+    // 4b) 逐页文本、表格与框线
     const seenPairs = new Set();
     for (const sl of slides) {
       const slBgRgb = sl.bg.color.a < 1 ? composite(sl.bg.color, { r: 255, g: 255, b: 255, a: 1 }) : sl.bg.color;
       for (const sh of sl.shapes) {
+        if (sh.kind === 'graphicFrame' && sh.tableData) {
+          for (const cell of sh.tableData.cells) {
+            const cellBg = cell.fill
+              ? cell.fill.color.a < 1
+                ? composite(cell.fill.color, slBgRgb)
+                : cell.fill.color
+              : slBgRgb;
+            const cellBgHex = normalizeRgbHex(cellBg);
+            for (const r of cell.runs) {
+              if (!r.text.trim()) continue;
+              const fgObj = r.fill || defaultTx;
+              const fgRgb = fgObj.color.a < 1 ? composite(fgObj.color, cellBg) : fgObj.color;
+              const fgHex = normalizeRgbHex(fgRgb);
+              const pairKey = `${sl.slideNum}|TBL|${fgHex}|${cellBgHex}`;
+              if (seenPairs.has(pairKey)) continue;
+              seenPairs.add(pairKey);
+
+              const ratio = contrastRatio(fgRgb, cellBg);
+              evaluatedCount += 1;
+              if (ratio < textMin) {
+                contrastFails.push(
+                  `第 ${sl.slideNum} 页表格「${snippet(r.text, 14)}」${fgHex} on ${cellBgHex} = ${ratio.toFixed(2)}:1（要求 >= ${textMin.toFixed(1)}:1）`,
+                );
+              } else if (advisoryTarget && Number(ratio.toFixed(2)) < advisoryTarget) {
+                contrastWarns.push(
+                  `第 ${sl.slideNum} 页表格「${snippet(r.text, 14)}」${fgHex} on ${cellBgHex} = ${ratio.toFixed(2)}:1（亮室投影建议 >= 7.0:1）`,
+                );
+              }
+            }
+          }
+          continue;
+        }
         if (sh.kind !== 'sp') continue;
         const effectiveBg = sh.shapeFill
           ? sh.shapeFill.color.a < 1
@@ -1348,13 +1628,58 @@ function analyzePptx(buf, options) {
     }
   }
 
-  // Check 6: text-overlap-heuristic (AABB 碰撞检测)
+  // Check 6: text-overlap-heuristic (文本框垂直爆框估算 + 表格窄列折断 + AABB 重叠检测)
   {
+    const overflowFails = [];
+    const overflowWarns = [];
+    const tableWrapWarns = [];
     const overlaps = [];
     const minIx = 0.008 * slideW;
     const minIy = 0.008 * slideH;
+
     for (const sl of slides) {
       const textBoxes = sl.shapes.filter((sh) => sh.kind === 'sp' && sh.text && sh.box && sh.box.cx > 0 && sh.box.cy > 0);
+
+      // 6a) 固定高度文本框/卡片垂直溢出启发式估算
+      for (const sh of textBoxes) {
+        if (sh.autoFit === 'spAutoFit' || isFooterOrMetaShape(sh)) continue;
+        const m = estimateTextBoxMetrics(sh, slideHeightPt);
+        if (!m) continue;
+        const isBounded = Boolean(sh.shapeFill || sh.lineFill);
+        if (isBounded) {
+          if ((m.totalLines >= 2 && m.rawRatio > 1.25) || m.rawRatio > 1.40) {
+            overflowFails.push(
+              `第 ${sl.slideNum} 页容器疑似严重垂直爆框（估算文本高 ${m.estHeightPt.toFixed(0)}pt vs 容器高 ${m.boxHpt.toFixed(0)}pt，约 ${m.totalLines} 行）：「${snippet(sh.text, 20)}」`,
+            );
+          } else if (m.totalLines >= 2 && m.availRatio > 1.08) {
+            overflowWarns.push(
+              `第 ${sl.slideNum} 页容器文本偏紧/接近压边（估算高 ${m.estHeightPt.toFixed(0)}pt vs 可用高 ${m.availHpt.toFixed(0)}pt，约 ${m.totalLines} 行）：「${snippet(sh.text, 20)}」`,
+            );
+          }
+        } else if (m.totalLines >= 2 && m.rawRatio > 1.25) {
+          overflowWarns.push(
+            `第 ${sl.slideNum} 页无框多行文本高度超出预设框高（估算 ${m.estHeightPt.toFixed(0)}pt vs 框高 ${m.boxHpt.toFixed(0)}pt）：「${snippet(sh.text, 20)}」`,
+          );
+        }
+      }
+
+      // 6b) 表格带负号连续数值窄列折断检测
+      for (const sh of sl.shapes) {
+        if (sh.kind !== 'graphicFrame' || !sh.tableData) continue;
+        for (const cell of sh.tableData.cells) {
+          if (!cell.colWidthEmu || !SIGNED_NUM_SERIES_RE.test(cell.text)) continue;
+          const cellPt = cell.runs.find((r) => r.pt)?.pt || 14;
+          const availCellWpt = Math.max(cell.colWidthEmu / EMU_PER_PT - 14.4, 24);
+          const estW = estimateRunVisualWidthPt(cell.text, cellPt);
+          if (estW > availCellWpt * 1.02) {
+            tableWrapWarns.push(
+              `第 ${sl.slideNum} 页表格(${cell.row + 1},${cell.col + 1})列宽偏窄（估宽 ${estW.toFixed(0)}pt > 列宽 ${availCellWpt.toFixed(0)}pt），带负号数值易折断：「${snippet(cell.text, 20)}」`,
+            );
+          }
+        }
+      }
+
+      // 6c) 同页文本框 AABB 重叠检测
       for (let i = 0; i < textBoxes.length; i += 1) {
         for (let j = i + 1; j < textBoxes.length; j += 1) {
           const a = textBoxes[i].box;
@@ -1374,23 +1699,33 @@ function analyzePptx(buf, options) {
       }
     }
 
-    if (overlaps.length > 0) {
+    if (overflowFails.length > 0) {
       checks.push(
         makeCheck(
           'text-overlap-heuristic',
-          '6. 文本框重叠检测',
+          '6. 文本框溢出与重叠检测',
+          'fail',
+          `检测到 ${overflowFails.length} 处容器严重垂直爆框（估算高 > 1.25× 框高）${overflowWarns.length || tableWrapWarns.length || overlaps.length ? `，另有 ${overflowWarns.length} 处偏紧、${tableWrapWarns.length} 处窄表数值风险、${overlaps.length} 对框重叠` : ''}`,
+          [...overflowFails.slice(0, 6), ...overflowWarns.slice(0, 3), ...tableWrapWarns.slice(0, 2), ...overlaps.slice(0, 2)],
+        ),
+      );
+    } else if (overflowWarns.length > 0 || tableWrapWarns.length > 0 || overlaps.length > 0) {
+      checks.push(
+        makeCheck(
+          'text-overlap-heuristic',
+          '6. 文本框溢出与重叠检测',
           'warn',
-          `启发式 AABB 碰撞检测到 ${overlaps.length} 对文本框区域重叠，请复核是否存在遮挡`,
-          overlaps.slice(0, 8),
+          `无严重爆框，但存在潜在排版风险（容器偏紧 ${overflowWarns.length}、表格窄列折断 ${tableWrapWarns.length}、框重叠 ${overlaps.length}）`,
+          [...overflowWarns.slice(0, 4), ...tableWrapWarns.slice(0, 3), ...overlaps.slice(0, 4)],
         ),
       );
     } else {
       checks.push(
         makeCheck(
           'text-overlap-heuristic',
-          '6. 文本框重叠检测',
+          '6. 文本框溢出与重叠检测',
           'pass',
-          '同页文本框外接矩形无显著重叠碰撞',
+          '文本框垂直容积充足、表格列宽无负号折断风险且同页无显著 AABB 重叠',
         ),
       );
     }
@@ -1418,6 +1753,15 @@ function analyzePptx(buf, options) {
       if (bullets > 6) {
         densityWarns.push(`第 ${sl.slideNum} 页项目符号过多：${bullets} 条（建议 <= 6 条）`);
       }
+      for (const sh of sl.shapes) {
+        if (sh.kind === 'graphicFrame' && sh.tableData) {
+          if (sh.tableData.rows > 6 || sh.tableData.cols > 5) {
+            densityWarns.push(
+              `第 ${sl.slideNum} 页主流程表格偏密（${sh.tableData.rows} 行 × ${sh.tableData.cols} 列，建议 <= 5×5，大表移入附录）`,
+            );
+          }
+        }
+      }
     }
 
     if (densityFails.length > 0) {
@@ -1436,7 +1780,7 @@ function analyzePptx(buf, options) {
           'slide-density',
           '7. 单页信息密度',
           'warn',
-          `${densityWarns.length} 处单页字数（> ${options.maxWords}）或要点（> 6 条）偏密`,
+          `${densityWarns.length} 处单页字数（> ${options.maxWords}）、要点（> 6 条）或表格行列偏密`,
           densityWarns.slice(0, 8),
         ),
       );
@@ -1446,34 +1790,120 @@ function analyzePptx(buf, options) {
           'slide-density',
           '7. 单页信息密度',
           'pass',
-          `共检 ${slides.length - skippedAppendix} 页主内容${skippedAppendix ? `（豁免 ${skippedAppendix} 页附录）` : ''}，单页字数与要点数均在预算内`,
+          `共检 ${slides.length - skippedAppendix} 页主内容${skippedAppendix ? `（豁免 ${skippedAppendix} 页附录）` : ''}，单页字数、要点数与表格规模均在预算内`,
         ),
       );
     }
   }
 
-  // Check 8: anti-slop-and-projector
+  // Check 8: anti-slop-and-projector (Emoji / 3D 图表 / 装饰投影 / 色块叠硬框 / 卡片墙占比 / 空心卡 / 原始下标与文件前缀)
   {
     const emojiHits = [];
     const underlineWarns = [];
+    const dividerShadowHits = [];
+    const shapeShadowSlides = new Set();
+    let shapeShadowCount = 0;
+    const fillAndStrokeHits = [];
+    const hollowCardHits = [];
+    const rawNotationHits = [];
+    let bodySlideCount = 0;
+    let cardHeavySlideCount = 0;
+    const slideArea = slideW * slideH;
 
     for (const sl of slides) {
+      const slBgHex = sl.bg.hex;
       const titleBoxes = [];
       const thinBars = [];
+      let textCardsOnSlide = 0;
+      let largeCardAreaOnSlide = 0;
+
       for (const sh of sl.shapes) {
+        if (sh.kind === 'cxnSp') {
+          if (sh.hasOuterShadow) {
+            dividerShadowHits.push(`第 ${sl.slideNum} 页分隔线/连接线含 <a:outerShdw> 投影`);
+          }
+          continue;
+        }
         if (sh.kind !== 'sp') continue;
+
+        const shArea = sh.box && sh.box.cx > 0 && sh.box.cy > 0 ? sh.box.cx * sh.box.cy : 0;
+        const areaRatio = slideArea > 0 ? shArea / slideArea : 0;
+        const isThinDivider = Boolean(
+          sh.box && !sh.text && (sh.box.cy <= 0.014 * slideH || sh.box.cx <= 0.014 * slideW),
+        );
+
+        // 投影滥用检测
+        if (sh.hasOuterShadow) {
+          if (isThinDivider) {
+            dividerShadowHits.push(`第 ${sl.slideNum} 页细分隔线含 <a:outerShdw> 装饰投影`);
+          } else {
+            shapeShadowCount += 1;
+            shapeShadowSlides.add(sl.slideNum);
+          }
+        }
+
+        // 色块填充 + 硬边框双叠检测（跳过极小图标与满出血背景）
+        if (sh.shapeFill && sh.lineFill && areaRatio >= 0.008 && areaRatio <= 0.85) {
+          fillAndStrokeHits.push(
+            `第 ${sl.slideNum} 页「${snippet(sh.text || sh.name || '图形', 14)}」同时含实色填充与描边边框`,
+          );
+        }
+
         if (sh.text) {
           const emojis = extractEmojis(sh.text);
           if (emojis.length > 0) {
             emojiHits.push(`第 ${sl.slideNum} 页「${snippet(sh.text, 16)}」含彩色 Emoji：${emojis.join(' ')}`);
           }
+
+          // 原始 ASCII 下标与文件名前缀泄露（跳过等宽代码框）
+          if (!sh.isMonospace) {
+            const leaks = findRawNotationLeaks(sh.text);
+            if (leaks.subs.length > 0) {
+              rawNotationHits.push(`第 ${sl.slideNum} 页含原始 ASCII 下标 ${leaks.subs.slice(0, 3).join('/')}（请改用真实上下标）`);
+            }
+            if (leaks.prefixes.length > 0) {
+              rawNotationHits.push(`第 ${sl.slideNum} 页含原始文件名前缀「${leaks.prefixes[0]}」`);
+            }
+          }
+
           if (['title', 'ctrTitle'].includes(sh.phType) || (sh.box && sh.box.y < 0.25 * slideH && sh.runs.some((r) => r.pt && r.pt >= 24))) {
             if (sh.box) titleBoxes.push(sh);
+          }
+
+          // 填充文本卡片识别与空心巨卡检测
+          const isDistinctFillCard = Boolean(
+            sh.shapeFill &&
+            sh.box &&
+            areaRatio >= 0.02 &&
+            areaRatio <= 0.45 &&
+            sh.box.cy >= 0.065 * slideH &&
+            (sh.shapeFill.hex !== slBgHex || sh.lineFill || sh.hasOuterShadow),
+          );
+          if (isDistinctFillCard) {
+            textCardsOnSlide += 1;
+            largeCardAreaOnSlide += areaRatio;
+            if (areaRatio >= 0.10) {
+              const m = estimateTextBoxMetrics(sh, slideHeightPt);
+              const wc = countWordsAndCjk(sh.text).total;
+              if (m && m.availRatio < 0.30 && wc <= 28) {
+                hollowCardHits.push(
+                  `第 ${sl.slideNum} 页超大空心卡片（占画布 ${(areaRatio * 100).toFixed(0)}%，仅 ${wc} 词/字）：「${snippet(sh.text, 16)}」`,
+                );
+              }
+            }
           }
         } else if (sh.box && sh.shapeFill && sh.box.cy > 0 && sh.box.cy <= 0.015 * slideH && sh.box.cx >= 0.04 * slideW && sh.box.cx <= 0.35 * slideW) {
           thinBars.push(sh);
         }
       }
+
+      if (sl.slideNum > 1 && !sl.isAppendix) {
+        bodySlideCount += 1;
+        if (textCardsOnSlide >= 3 || (textCardsOnSlide >= 2 && largeCardAreaOnSlide >= 0.45)) {
+          cardHeavySlideCount += 1;
+        }
+      }
+
       // 检测紧贴标题正下方的短装饰强调条
       for (const bar of thinBars) {
         const nearTitle = titleBoxes.some(
@@ -1489,33 +1919,55 @@ function analyzePptx(buf, options) {
     if (emojiHits.length > 0) fails.push(...emojiHits.slice(0, 6));
     if (chart3DHits.length > 0) fails.push(...chart3DHits.slice(0, 6).map((h) => `禁用 3D 图表 XML：${h}`));
 
+    const warns = [...underlineWarns];
+    if (dividerShadowHits.length > 0) {
+      warns.push(`分隔线/细线投影违规（${dividerShadowHits.length} 处）：${dividerShadowHits[0]}`);
+    }
+    if (shapeShadowCount >= 6 || shapeShadowSlides.size >= 3) {
+      warns.push(`全套扁平卡片/框体投影滥用（共 ${shapeShadowCount} 处分布于 ${shapeShadowSlides.size} 页），建议归零默认投影`);
+    }
+    if (fillAndStrokeHits.length >= 3) {
+      warns.push(`色块填充与描边边框双重叠套（${fillAndStrokeHits.length} 处，色块与边框应二选一）：${fillAndStrokeHits.slice(0, 2).join('；')}`);
+    }
+    if (bodySlideCount >= 5 && cardHeavySlideCount / bodySlideCount > 0.50) {
+      warns.push(
+        `AI 味 2.0 卡片墙占比偏高：${cardHeavySlideCount}/${bodySlideCount} 页正文（${Math.round((cardHeavySlideCount / bodySlideCount) * 100)}% > 50%）依赖多张填充卡片，建议至少半数正文页改用无框正排版式`,
+      );
+    }
+    if (hollowCardHits.length >= 3) {
+      warns.push(`检测到 ${hollowCardHits.length} 处超大空心卡片：${hollowCardHits.slice(0, 2).join('；')}`);
+    }
+    if (rawNotationHits.length > 0) {
+      warns.push(...rawNotationHits.slice(0, 3));
+    }
+
     if (fails.length > 0) {
       checks.push(
         makeCheck(
           'anti-slop-and-projector',
-          '8. 反廉价与投影失效工艺',
+          '8. 反廉价、去卡片化与投影安全',
           'fail',
-          `命中硬禁项：彩色 Emoji ${emojiHits.length} 处，3D 图表 ${chart3DHits.length} 处`,
-          [...fails, ...underlineWarns].slice(0, 8),
+          `命中硬禁项：彩色 Emoji ${emojiHits.length} 处，3D 图表 ${chart3DHits.length} 处${warns.length ? `；另有 ${warns.length} 项样式提醒` : ''}`,
+          [...fails, ...warns].slice(0, 10),
         ),
       );
-    } else if (underlineWarns.length > 0) {
+    } else if (warns.length > 0) {
       checks.push(
         makeCheck(
           'anti-slop-and-projector',
-          '8. 反廉价与投影失效工艺',
+          '8. 反廉价、去卡片化与投影安全',
           'warn',
-          `无 Emoji/3D 图表，但检测到 ${underlineWarns.length} 处标题装饰下划线`,
-          underlineWarns.slice(0, 6),
+          `无 Emoji/3D 图表，但检测到 ${warns.length} 类 AI 模板味/投影/符号卫生提醒`,
+          warns.slice(0, 10),
         ),
       );
     } else {
       checks.push(
         makeCheck(
           'anti-slop-and-projector',
-          '8. 反廉价与投影失效工艺',
+          '8. 反廉价、去卡片化与投影安全',
           'pass',
-          '无彩色 Emoji 图标、无 3D 立体图表与装饰性下划线',
+          '无 Emoji/3D 图表、无投影滥用与色块叠框、卡片占比合规且无原始符号泄露',
         ),
       );
     }
@@ -1567,7 +2019,7 @@ function analyzePptx(buf, options) {
         blankFails.push(`第 ${sl.slideNum} 页为空白页（无文字且无图片/图表元素）`);
         continue;
       }
-      const pHits = findPlaceholders(sl.text);
+      const pHits = findPlaceholders(sl.text, 'pptx');
       if (pHits.length > 0) {
         placeholderFails.push(`第 ${sl.slideNum} 页残留占位符：${pHits.join('、')}`);
       }
@@ -2311,7 +2763,7 @@ function analyzeHtml(src, filePath, options) {
         blankFails.push(`第 ${sl.slideNum} 页为空白页（无可见文字且无图形媒体元素）`);
         continue;
       }
-      const pHits = findPlaceholders(sl.proseText);
+      const pHits = findPlaceholders(sl.proseText, 'html');
       if (pHits.length > 0) placeholderFails.push(`第 ${sl.slideNum} 页残留占位符：${pHits.join('、')}`);
       const fHits = findFakeStats(sl.proseText);
       if (fHits.length > 0) fakeStatWarns.push(`第 ${sl.slideNum} 页含疑似虚构/套话指标：${fHits.join('、')}`);
@@ -2648,7 +3100,7 @@ function analyzeMarkdown(src, filePath, options) {
         blankFails.push(`第 ${sl.slideNum} 页为空白页（分隔符 --- 之间无内容）`);
         continue;
       }
-      const pHits = findPlaceholders(sl.proseText);
+      const pHits = findPlaceholders(sl.proseText, 'markdown');
       if (pHits.length > 0) placeholderFails.push(`第 ${sl.slideNum} 页残留占位符：${pHits.join('、')}`);
       const fHits = findFakeStats(sl.proseText);
       if (fHits.length > 0) fakeStatWarns.push(`第 ${sl.slideNum} 页含疑似虚构/套话指标：${fHits.join('、')}`);

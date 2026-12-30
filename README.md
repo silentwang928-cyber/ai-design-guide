@@ -19,20 +19,20 @@
 | [domains/ui/scenes/dashboard-tool.md](./domains/ui/scenes/dashboard-tool.md) | UI 场景：高密度效率工具 / 后台 / 仪表盘 |
 | [domains/ui/scenes/agent-chat.md](./domains/ui/scenes/agent-chat.md) | UI 场景：AI Agent / 对话式工作台 |
 | **PPT / Slides 演示域（`domains/slides/`）** | |
-| [domains/slides/GUIDE.md](./domains/slides/GUIDE.md) | Slides 域核心规范：16:9 基准画布与安全区、投屏字号/防洗白底线、双轨输出（原生 `.pptx` / 1920×1080 HTML Deck）与双分辨率视觉验收 |
-| [domains/slides/craft-vocabulary.md](./domains/slides/craft-vocabulary.md) | Slides 投影安全构图、数据墨水（Data-Ink）图表与演示排版工艺词典 |
-| [domains/slides/scenes/defense-review.md](./domains/slides/scenes/defense-review.md) | Slides 场景：学术答辩 / 技术架构评审 |
+| [domains/slides/GUIDE.md](./domains/slides/GUIDE.md) | Slides 域核心规范（v0.3）：原生可编辑 `.pptx` 单轨生产、去卡片化（Cardless-First）、CAD/图纸与净墨阈值图规范、7 项全幅视觉必杀终检 |
+| [domains/slides/craft-vocabulary.md](./domains/slides/craft-vocabulary.md) | Slides 6 种无卡片正排版式原语、去背展品/局部放大与数据墨水（Data-Ink）工艺词典 |
+| [domains/slides/scenes/defense-review.md](./domains/slides/scenes/defense-review.md) | Slides 场景：学术答辩 / 技术架构评审（含实证附录与 CAD/图纸细则） |
 | [domains/slides/scenes/executive-proposal.md](./domains/slides/scenes/executive-proposal.md) | Slides 场景：商业汇报 / 方案提案 |
 | [domains/slides/scenes/keynote-showcase.md](./domains/slides/scenes/keynote-showcase.md) | Slides 场景：发布会 / 作品与产品展示 |
 | [domains/slides/scenes/workshop-talk.md](./domains/slides/scenes/workshop-talk.md) | Slides 场景：技术分享 / 工作坊教学 |
 | **Agent Skills（`skills/`）** | |
 | [skills/manifest.json](./skills/manifest.json) | 声明式 Skill 打包清单（驱动自动同步、链接重写与跨域污染拦截） |
 | [skills/ui-anti-slop/SKILL.md](./skills/ui-anti-slop/SKILL.md) | Web / 客户端 UI 执行入口（4 步闭环 + 场景路由） |
-| [skills/slide-craft/SKILL.md](./skills/slide-craft/SKILL.md) | PPT / 演示文稿执行入口（4 步闭环 + 场景路由） |
+| [skills/slide-craft/SKILL.md](./skills/slide-craft/SKILL.md) | PPT / 演示文稿执行入口（v0.3 · 原生 `.pptx` 4 步闭环 + 场景路由） |
 | **离线自动化门禁与同步工具（`scripts/`）** | |
 | [scripts/contrast.mjs](./scripts/contrast.mjs) | 零依赖 WCAG 2.x 对比度验收（默认 Web `4.5:1 / 3.0:1`，支持 `--preset projection` / `screen`） |
 | [scripts/lint-ui.mjs](./scripts/lint-ui.mjs) | 零依赖 Web UI 工程底线静态体检（字号 Token、暗色防穿帮、Emoji、焦点环、减动效、双层残影等） |
-| [scripts/lint-slides.mjs](./scripts/lint-slides.mjs) | 零依赖演示文稿 QA 体检（支持 `.pptx` OOXML、HTML/CSS Deck 与 Marp/Slidev `.md`） |
+| [scripts/lint-slides.mjs](./scripts/lint-slides.mjs) | 零依赖原生 `.pptx` OOXML 工程底线体检（爆框估算、`<a:tbl>` 表格、阴影/卡片墙/空心卡、下划线占位符、对比度与 CJK 安全；兼容旧 HTML/MD 校验） |
 | [scripts/install-skills.mjs](./scripts/install-skills.mjs) | 确定性 Skill 打包安装器：将仓库打包为自包含本地 Skill 并自动重写相对链接 |
 | [scripts/check-links.mjs](./scripts/check-links.mjs) | 链接完整性、DAG 域隔离、纯 ASCII 文件名与本地 Skill 漂移校验器 |
 | [scripts/LICENSE.apple-design-skill](./scripts/LICENSE.apple-design-skill) | `contrast.mjs` 上游 WCAG 算法参考许可声明（MIT） |
@@ -73,10 +73,10 @@ node scripts/contrast.mjs path/to/page.html
 node scripts/lint-ui.mjs path/to/page.html
 node scripts/lint-ui.mjs path/to/page.html --strict-no-overshoot
 
-# PPT / Slides 验收（自动识别 .pptx / .html / .md）
+# PPT / Slides 验收（原生 .pptx 主轨；兼兼容旧 HTML/MD）
 node scripts/contrast.mjs --preset projection --fg "#1F242D" --bg "#FAF9F5"
 node scripts/lint-slides.mjs path/to/deck.pptx --mode projection
-node scripts/lint-slides.mjs path/to/deck.html --mode screen
+node scripts/lint-slides.mjs path/to/deck.pptx --mode screen
 ```
 
 ---
