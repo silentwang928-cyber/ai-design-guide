@@ -3,19 +3,20 @@
  * lint-slides.mjs — 团队演示文稿（原生 .pptx 为主，兼容 HTML / Marp·Slidev MD）工程底线静态体检脚本（零依赖，Node 18+）
  *
  * 用法：
- *   node scripts/lint-slides.mjs <deck.pptx|deck.html|deck.md> [--mode projection|screen] [--min-body-pt 18] [--max-words 120] [--allow-4-3] [--json]
+ *   node scripts/lint-slides.mjs <deck.pptx|deck.html|deck.md> [--mode projection|screen] [--min-body-pt 18] [--max-words 120] [--allow-4-3] [--original template.pptx] [--json]
  *
- * 10 项可机器验收检查：
+ * 11 项可机器验收检查（原生 .pptx 全覆盖，HTML/MD 覆盖前 10 项）：
  *   1. aspect-ratio             16:9 画布比例与尺寸规范（标记旧版 10×5.625 in 换算提醒；--allow-4-3 可豁免 4:3）
- *   2. cjk-font-safety          CJK 字体安全（[FAIL] SimSun/NSimSun/宋体；[WARN] 缺失东亚字体 a:ea 或纯 macOS 字体无回退，覆盖文本框与表格）
- *   3. font-size-floor          %H 归一化字号底线（PPTX 文本框与 <a:tbl> 表格 <10pt FAIL、<min-body-pt 按模式 WARN/FAIL；HTML <14px 或半像素 FAIL）
- *   4. contrast-projection      投影/屏显双层对比度（复用 ./contrast.mjs：projection 文字 >=5.5:1 / 建议 >=7.0:1，非文字 >=3.0:1，覆盖表格）
- *   5. safe-zone-margin         安全区与画布溢出（PPTX 越界 FAIL；核心文本落入外缘 4% 或底部 10% 危险带 WARN，豁免页脚/页码）
- *   6. text-overlap-heuristic   PPTX 文本框垂直爆框估算（极端爆框 FAIL / 偏紧 WARN）、表格窄列劈断数值提醒与 AABB 碰撞重叠检测（WARN）
- *   7. slide-density            单页字数（中文字 + 英文词）、项目符号密度与表格行列预算（排除演讲备注与 <!-- @slide-appendix -->）
- *   8. anti-slop-and-projector  反廉价与去卡片化（[FAIL] Emoji、3D 图表；[WARN] 投影滥用 <a:outerShdw>、色块+硬框双叠、卡片墙 >50%、空心巨卡、ASCII 下标/文件前缀、标题下划线）
+ *   2. cjk-font-safety          CJK 字体安全（[FAIL] SimSun/NSimSun/宋体含主题 Hans/Hant；[WARN] 未兜底 STZhongsong/华文中宋、缺失东亚字体或纯 macOS 字体无回退）
+ *   3. font-size-floor          %H 归一化字号底线（含 normAutofit fontScale 缩放后真实字号、表格与中文页脚豁免；<10pt FAIL、<min-body-pt 按模式 WARN/FAIL）
+ *   4. contrast-projection      投影/屏显双层对比度（复用 ./contrast.mjs：直系 solidFill、p:clrMapOvr、z-order 底层填充/fillRef、gradFill/pic 转 WARN、含 cxnSp 框线）
+ *   5. safe-zone-margin         安全区与画布溢出（含 p:graphicFrame p:xfrm 越界 FAIL；核心文本落入外缘 4.5%/0.60in 或底部 10% 危险带 WARN，豁免中英文页脚/页码）
+ *   6. text-overlap-heuristic   PPTX 文本框垂直爆框估算（支持透明文本框叠底色容器判定与 normAutofit）、表格窄列劈断数值提醒与 AABB 碰撞重叠检测
+ *   7. slide-density            单页字数（中文字 + 英文词）、项目符号密度（<=5）与表格行列预算（<=5 行含表头 × 4 列，宽表上限 5 列；排除备注与 <!-- @slide-appendix -->）
+ *   8. anti-slop-and-projector  反廉价与去卡片化（[FAIL] Emoji、3D 图表；[WARN] 分隔线/图片/扁平块投影、色块+硬框双叠、叠层卡片墙 >50%、空心巨卡、ASCII 下标/文件前缀、标题下划线）
  *   9. style-sprawl             样式蔓延控制（>3 字体家族或 >8 非主题色 WARN）
- *  10. placeholders-and-blanks  占位符残留（Lorem ipsum / Click to add / TBD / TODO / ____ / __X__）、虚假数据味（99.9% WARN）与空白页（FAIL）
+ *  10. placeholders-and-blanks  占位符残留（跳过等宽代码框防误报）、虚假数据味（99.9% WARN）与空白页（纯矢量图示页不误判）
+ *  11. ooxml-repair-safety      PowerPoint 静默损坏/文件修复预防（图表 stacked outEnd/断轴/crossesAt/重序、DrawingML srgbClr/prstDash/NaN/重表样式/空 txBody、孤立 timing spid/重 layout rel/共享 notes·tags、ZIP 目录项与中文宽字距）
  *
  * 退出码：
  *   0 = 0 项 [FAIL]（允许存在 [WARN]）
@@ -36,6 +37,7 @@ import {
   readBlocks,
   themeVars,
   resolveColor,
+  hasContrastOnly,
   parseAnnotations,
   autoDiscoverPairs,
   evaluatePair,
@@ -49,6 +51,21 @@ const REF_HEIGHT_PT = 540; // 13.333 × 7.5 in = 960 × 540 pt
 const MAX_ZIP_ENTRY_BYTES = 50 * 1024 * 1024;
 
 const SIMSUN_RE = /\b(?:SimSun|NSimSun|SimSun-ExtB)\b|宋体|新宋体/i;
+const ZHONGSONG_RE = /\bSTZhongsong\b|华文中宋/i;
+const MULTI_WEIGHT_SERIF_RE = /\b(?:Noto\s+Serif\s+(?:SC|CJK\s+SC)|Source\s+Han\s+Serif(?:\s+SC)?|Songti\s+SC)\b|思源宋体/i;
+const VALID_PRST_DASH = new Set([
+  'solid',
+  'dot',
+  'dash',
+  'lgDash',
+  'dashDot',
+  'lgDashDot',
+  'lgDashDotDot',
+  'sysDash',
+  'sysDot',
+  'sysDashDot',
+  'sysDashDotDot',
+]);
 const CJK_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
 const LATIN_WORD_RE = /[A-Za-z0-9]+(?:['’.-][A-Za-z0-9]+)*/g;
 const EMOJI_RE = /\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F/gu;
@@ -123,8 +140,8 @@ const PYTHON_DUNDERS = new Set([
 ]);
 
 const MONOSPACE_FONT_RE = /(?:mono|consolas|courier|menlo|monaco|fira\s*code|cascadia|jetbrains|inconsolata|hack|source\s*code)/i;
-const RAW_MATH_SUBSCRIPT_RE = /(?:[στμηΔλωαβγΦφ]_[A-Za-z0-9]{1,4}\b|\b[FTVIKRPM]_[a-zA-Z0-9]{1,2}\b)/g;
-const RAW_FILENAME_PREFIX_RE = /(?:^|[\s（(【\[])\d{2,3}_\s*[\u4e00-\u9fff]/g;
+const RAW_MATH_SUBSCRIPT_RE = /(?:[στμηΔλωαβγΦφ]_[A-Za-z0-9]{1,4}\b|\b[FTVIKRPMENQ]_[a-zA-Z0-9]{1,3}\b)/g;
+const RAW_FILENAME_PREFIX_RE = /(?:(?:^|[\s（(【\[])\d{2,3}_\s*[\u4e00-\u9fff]|(?:^|[\s（(【\[])(?:fig|img|pic|chart|tbl|table|slide|sec|step)_\d{1,3}_[A-Za-z0-9\u4e00-\u9fff-]*)/gi;
 const SIGNED_NUM_SERIES_RE = /-\d+(?:\.\d+)?(?:\s*\/\s*[+-]?\d+(?:\.\d+)?)+/;
 
 const FAKE_STAT_RE = /(?:99\.9+%|100%\s*(?:成功|满意|覆盖|准确率|提升)|\b10x\b|10\s*倍提升)/gi;
@@ -454,16 +471,16 @@ function estimateRunVisualWidthPt(text, pt) {
   return w;
 }
 
-function estimateTextBoxMetrics(sh, slideHeightPt) {
+function estimateTextBoxMetrics(sh, slideHeightPt, overrideBoxHpt = null) {
   if (!sh.box || sh.box.cx <= 0 || sh.box.cy <= 0 || !sh.paragraphs || sh.paragraphs.length === 0) {
     return null;
   }
   const boxWpt = sh.box.cx / EMU_PER_PT;
-  const boxHpt = sh.box.cy / EMU_PER_PT;
+  const boxHpt = overrideBoxHpt !== null && overrideBoxHpt > 0 ? overrideBoxHpt : sh.box.cy / EMU_PER_PT;
   const insets = sh.insets || { l: 91440, r: 91440, t: 45720, b: 45720 };
   const availWpt = Math.max(boxWpt - (insets.l + insets.r) / EMU_PER_PT, boxWpt * 0.65);
   const availHpt = Math.max(boxHpt - (insets.t + insets.b) / EMU_PER_PT, boxHpt * 0.65);
-  const fallbackPt = ['title', 'ctrTitle'].includes(sh.phType) ? 28 : 18;
+  const fallbackPt = (['title', 'ctrTitle'].includes(sh.phType) ? 28 : 18) * (sh.fontScale || 1);
 
   let totalLines = 0;
   let estHeightPt = 0;
@@ -576,6 +593,20 @@ function parseClrMap(masterXml) {
   return out;
 }
 
+function parseClrMapOvr(xml, baseClrMap) {
+  const out = { ...baseClrMap };
+  if (!xml) return out;
+  const ovr = findElements(xml, 'p:clrMapOvr')[0];
+  if (!ovr) return out;
+  const m = ovr.inner.match(/<a:overrideClrMapping\b([^>]*?)\/?>/i);
+  if (!m) return out;
+  const attrs = parseAttrs(m[1]);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k in out && v) out[k] = v;
+  }
+  return out;
+}
+
 function applyOoxmlColorTransforms(baseColor, innerXml) {
   if (!baseColor || !innerXml) return baseColor;
   let { r, g, b, a } = baseColor;
@@ -656,43 +687,83 @@ function extractSolidFillColor(xmlFrag, schemeColors, clrMap) {
   return resolveOoxmlColorNode(fills[0].inner, schemeColors, clrMap);
 }
 
-function extractSlideBgColor(xml, schemeColors, clrMap) {
+function extractDirectSolidFillColor(xmlFrag, schemeColors, clrMap) {
+  if (!xmlFrag) return null;
+  const fills = findDirectChildren(xmlFrag, new Set(['a:solidFill']));
+  if (fills.length === 0) return null;
+  return resolveOoxmlColorNode(fills[0].inner, schemeColors, clrMap);
+}
+
+function extractSlideBgInfo(xml, schemeColors, clrMap) {
   if (!xml) return null;
   const bgs = findElements(xml, 'p:bg');
   if (bgs.length === 0) return null;
   const bgInner = bgs[0].inner;
-  const bgPr = findElements(bgInner, 'p:bgPr');
-  if (bgPr.length > 0) {
-    const c = extractSolidFillColor(bgPr[0].inner, schemeColors, clrMap);
-    if (c) return c;
+  const bgPr = findElements(bgInner, 'p:bgPr')[0];
+  if (bgPr) {
+    const kids = findDirectChildren(bgPr.inner, new Set(['a:solidFill', 'a:gradFill', 'a:blipFill', 'a:pattFill']));
+    for (const ch of kids) {
+      if (ch.tag === 'a:solidFill') {
+        const c = resolveOoxmlColorNode(ch.inner, schemeColors, clrMap);
+        if (c) return { kind: 'solid', ...c };
+      } else if (ch.tag === 'a:gradFill') {
+        return { kind: 'gradient', color: null, hex: null, source: 'bg:gradFill' };
+      } else if (ch.tag === 'a:blipFill') {
+        return { kind: 'image', color: null, hex: null, source: 'bg:blipFill' };
+      } else if (ch.tag === 'a:pattFill') {
+        return { kind: 'pattern', color: null, hex: null, source: 'bg:pattFill' };
+      }
+    }
   }
-  const bgRef = findElements(bgInner, 'p:bgRef');
-  if (bgRef.length > 0) {
-    const c = resolveOoxmlColorNode(bgRef[0].inner, schemeColors, clrMap);
-    if (c) return c;
+  const bgRef = findElements(bgInner, 'p:bgRef')[0];
+  if (bgRef && bgRef.attrs.idx !== '0') {
+    const c = resolveOoxmlColorNode(bgRef.inner, schemeColors, clrMap);
+    if (c) return { kind: 'solid', ...c };
   }
   return null;
 }
 
 function extractThemeFonts(themeXml) {
-  const out = { majorLatin: '', majorEa: '', minorLatin: '', minorEa: '' };
+  const out = {
+    majorLatin: '',
+    majorEa: '',
+    minorLatin: '',
+    minorEa: '',
+    majorHans: '',
+    majorHant: '',
+    minorHans: '',
+    minorHant: '',
+  };
   if (!themeXml) return out;
   const fontSchemes = findElements(themeXml, 'a:fontScheme');
   if (fontSchemes.length === 0) return out;
   const fsInner = fontSchemes[0].inner;
   const maj = findElements(fsInner, 'a:majorFont')[0];
   const min = findElements(fsInner, 'a:minorFont')[0];
+  const extractScriptFont = (inner, scriptName) => {
+    for (const m of inner.matchAll(/<a:font\b([^>]*?)\/?>/gi)) {
+      const attrs = parseAttrs(m[1]);
+      if ((attrs.script || '').toLowerCase() === scriptName.toLowerCase() && attrs.typeface) {
+        return attrs.typeface.trim();
+      }
+    }
+    return '';
+  };
   if (maj) {
     const lat = maj.inner.match(/<a:latin\b[^>]*typeface=["']([^"']*)["']/i);
     const ea = maj.inner.match(/<a:ea\b[^>]*typeface=["']([^"']*)["']/i);
     out.majorLatin = lat ? decodeXmlEntities(lat[1]).trim() : '';
     out.majorEa = ea ? decodeXmlEntities(ea[1]).trim() : '';
+    out.majorHans = extractScriptFont(maj.inner, 'Hans');
+    out.majorHant = extractScriptFont(maj.inner, 'Hant');
   }
   if (min) {
     const lat = min.inner.match(/<a:latin\b[^>]*typeface=["']([^"']*)["']/i);
     const ea = min.inner.match(/<a:ea\b[^>]*typeface=["']([^"']*)["']/i);
     out.minorLatin = lat ? decodeXmlEntities(lat[1]).trim() : '';
     out.minorEa = ea ? decodeXmlEntities(ea[1]).trim() : '';
+    out.minorHans = extractScriptFont(min.inner, 'Hans');
+    out.minorHant = extractScriptFont(min.inner, 'Hant');
   }
   return out;
 }
@@ -701,19 +772,32 @@ function resolveThemeFontAlias(typeface, themeFonts) {
   if (!typeface) return '';
   if (typeface === '+mj-lt') return themeFonts.majorLatin || '';
   if (typeface === '+mn-lt') return themeFonts.minorLatin || '';
-  if (typeface === '+mj-ea') return themeFonts.majorEa || '';
-  if (typeface === '+mn-ea') return themeFonts.minorEa || '';
+  if (typeface === '+mj-ea') return themeFonts.majorEa || themeFonts.majorHans || '';
+  if (typeface === '+mn-ea') return themeFonts.minorEa || themeFonts.minorHans || '';
   return typeface;
+}
+
+function parseRelsList(relsXml) {
+  const list = [];
+  if (!relsXml) return list;
+  for (const m of relsXml.matchAll(/<Relationship\b([^>]*?)\/?>/gi)) {
+    const attrs = parseAttrs(m[1]);
+    if (attrs.Id && attrs.Target) {
+      list.push({
+        id: attrs.Id,
+        target: attrs.Target.replace(/\\/g, '/'),
+        type: attrs.Type || '',
+        targetMode: attrs.TargetMode || '',
+      });
+    }
+  }
+  return list;
 }
 
 function parseRelsMap(relsXml) {
   const map = new Map();
-  if (!relsXml) return map;
-  for (const m of relsXml.matchAll(/<Relationship\b([^>]*?)\/?>/gi)) {
-    const attrs = parseAttrs(m[1]);
-    if (attrs.Id && attrs.Target) {
-      map.set(attrs.Id, { target: attrs.Target.replace(/\\/g, '/'), type: attrs.Type || '' });
-    }
+  for (const rel of parseRelsList(relsXml)) {
+    map.set(rel.id, { target: rel.target, type: rel.type, targetMode: rel.targetMode });
   }
   return map;
 }
@@ -732,9 +816,12 @@ function resolveRelPath(baseDir, target) {
 
 function extractXfrm(xmlFrag) {
   if (!xmlFrag) return null;
-  const xfrms = findElements(xmlFrag, 'a:xfrm');
-  if (xfrms.length === 0) return null;
-  const inner = xfrms[0].inner;
+  const xfrm =
+    findDirectChildren(xmlFrag, new Set(['a:xfrm', 'p:xfrm']))[0] ||
+    findElements(xmlFrag, 'a:xfrm')[0] ||
+    findElements(xmlFrag, 'p:xfrm')[0];
+  if (!xfrm) return null;
+  const inner = xfrm.inner;
   const offM = inner.match(/<a:off\b([^>]*?)\/?>/i);
   const extM = inner.match(/<a:ext\b([^>]*?)\/?>/i);
   if (!offM || !extM) return null;
@@ -778,9 +865,300 @@ function transformBox(box, grpTransform) {
   return { x: nx, y: ny, cx: ncx, cy: ncy, x2: nx + ncx, y2: ny + ncy };
 }
 
+function coversShape(backingBox, fgBox) {
+  if (!backingBox || !fgBox || backingBox.cx <= 0 || backingBox.cy <= 0 || fgBox.cx <= 0 || fgBox.cy <= 0) {
+    return false;
+  }
+  const mx = fgBox.x + fgBox.cx / 2;
+  const my = fgBox.y + fgBox.cy / 2;
+  const containsCenter = mx >= backingBox.x && mx <= backingBox.x2 && my >= backingBox.y && my <= backingBox.y2;
+  const ix = Math.max(0, Math.min(backingBox.x2, fgBox.x2) - Math.max(backingBox.x, fgBox.x));
+  const iy = Math.max(0, Math.min(backingBox.y2, fgBox.y2) - Math.max(backingBox.y, fgBox.y));
+  const fgArea = fgBox.cx * fgBox.cy;
+  const overlapRatio = fgArea > 0 ? (ix * iy) / fgArea : 0;
+  return (containsCenter && overlapRatio >= 0.60) || overlapRatio >= 0.80;
+}
+
+function inspectChartXmlForRepair(chartPath, cXml) {
+  const fails = [];
+  if (!cXml) return { fails };
+
+  // 1) stacked / percentStacked bar/column 图表禁止 dLblPos="outEnd"
+  for (const tag of ['c:barChart', 'c:bar3DChart']) {
+    for (const barChart of findElements(cXml, tag)) {
+      const isStacked = /<c:grouping\b[^>]*val=["'](?:stacked|percentStacked)["']/i.test(barChart.inner);
+      if (isStacked && /<c:dLblPos\b[^>]*val=["']outEnd["']/i.test(barChart.inner)) {
+        fails.push({
+          structural: true,
+          sig: `chart-stacked-outEnd:${chartPath}`,
+          msg: `${chartPath}: stacked/percentStacked 柱状/条形图包含 dLblPos="outEnd"（会触发 PowerPoint 文件修复）`,
+        });
+      }
+    }
+  }
+
+  // 2) <c:crossesAt val="autoZero"/> 与非数值坐标轴属性
+  for (const m of cXml.matchAll(/<c:crossesAt\b([^>]*?)\/?>/gi)) {
+    const attrs = parseAttrs(m[1]);
+    if (attrs.val !== undefined) {
+      if (/^autoZero$/i.test(attrs.val)) {
+        fails.push({
+          structural: true,
+          sig: `chart-crossesAt-autoZero:${chartPath}`,
+          msg: `${chartPath}: 检测到非法 <c:crossesAt val="autoZero"/>（应改用 <c:crosses val="autoZero"/>）`,
+        });
+      } else if (!Number.isFinite(Number(attrs.val))) {
+        fails.push({
+          structural: true,
+          sig: `chart-crossesAt-nonnum:${chartPath}:${attrs.val}`,
+          msg: `${chartPath}: <c:crossesAt val="${attrs.val}"/> 必须为合法数值`,
+        });
+      }
+    }
+  }
+  for (const m of cXml.matchAll(/<c:(min|max|majorUnit|minorUnit)\b([^>]*?)\/?>/gi)) {
+    const attrs = parseAttrs(m[2]);
+    if (attrs.val !== undefined && !Number.isFinite(Number(attrs.val))) {
+      fails.push({
+        structural: true,
+        sig: `chart-axis-nonnum:${chartPath}:${m[1]}:${attrs.val}`,
+        msg: `${chartPath}: 坐标轴属性 <c:${m[1]} val="${attrs.val}"/> 不是合法数值`,
+      });
+    }
+  }
+
+  // 3) 跨系列重复 <c:order>
+  const seenOrders = new Set();
+  for (const ser of findElements(cXml, 'c:ser')) {
+    const ordM = ser.inner.match(/<c:order\b([^>]*?)\/?>/i);
+    if (!ordM) continue;
+    const val = parseAttrs(ordM[1]).val;
+    if (val === undefined || val === '') continue;
+    if (seenOrders.has(val)) {
+      fails.push({
+        structural: true,
+        sig: `chart-dup-order:${chartPath}:${val}`,
+        msg: `${chartPath}: 存在重复系列序号 <c:order val="${val}"/>（跨系列 order 必须唯一）`,
+      });
+    } else {
+      seenOrders.add(val);
+    }
+  }
+
+  // 4) <c:axId> 引用未声明坐标轴 / 组合双轴图有效坐标轴 < 2
+  const plotArea = findElements(cXml, 'c:plotArea')[0];
+  const plotInner = plotArea ? plotArea.inner : cXml;
+  const declaredAxIds = new Set();
+  for (const axTag of ['c:catAx', 'c:valAx', 'c:dateAx', 'c:serAx']) {
+    for (const axEl of findElements(plotInner, axTag)) {
+      const idEl = findDirectChildren(axEl.inner, new Set(['c:axId']))[0] || findElements(axEl.inner, 'c:axId')[0];
+      if (idEl && idEl.attrs.val) declaredAxIds.add(idEl.attrs.val);
+    }
+  }
+
+  const AXIS_CHART_TAGS = [
+    'c:barChart',
+    'c:bar3DChart',
+    'c:lineChart',
+    'c:line3DChart',
+    'c:areaChart',
+    'c:area3DChart',
+    'c:scatterChart',
+    'c:bubbleChart',
+    'c:radarChart',
+    'c:stockChart',
+  ];
+  const chartEls = [];
+  for (const tag of AXIS_CHART_TAGS) {
+    for (const el of findElements(plotInner, tag)) chartEls.push(el);
+  }
+  const isComboOrMultiAxis = chartEls.length >= 2 || declaredAxIds.size > 2;
+
+  for (const chEl of chartEls) {
+    const axRefs = findDirectChildren(chEl.inner, new Set(['c:axId']));
+    const liveRefs = new Set();
+    let hasUndeclared = false;
+    for (const ref of axRefs) {
+      const id = ref.attrs.val;
+      if (!id) continue;
+      if (!declaredAxIds.has(id)) {
+        hasUndeclared = true;
+        fails.push({
+          structural: true,
+          sig: `chart-undeclared-axId:${chartPath}:${id}`,
+          msg: `${chartPath}: <${chEl.tag}> 中 <c:axId val="${id}"/> 引用了未声明坐标轴（PowerPoint 将静默丢弃图表）`,
+        });
+      } else {
+        liveRefs.add(id);
+      }
+    }
+    if ((isComboOrMultiAxis || axRefs.length > 0) && liveRefs.size < 2 && !hasUndeclared) {
+      fails.push({
+        structural: true,
+        sig: `chart-live-axes-lt2:${chartPath}:${chEl.tag}`,
+        msg: `${chartPath}: <${chEl.tag}> 仅关联 ${liveRefs.size} 条有效坐标轴（需 >= 2 条有效坐标轴，否则 PowerPoint 会静默丢弃图表）`,
+      });
+    } else if (isComboOrMultiAxis && liveRefs.size < 2 && hasUndeclared) {
+      fails.push({
+        structural: true,
+        sig: `chart-combo-live-axes-lt2:${chartPath}:${chEl.tag}`,
+        msg: `${chartPath}: 组合/双轴图 <${chEl.tag}> 有效坐标轴不足 2 条（当前 ${liveRefs.size} 条）`,
+      });
+    }
+  }
+
+  return { fails };
+}
+
+function inspectDrawingMlPartForRepair(partPath, xml, isTemplatePart = false) {
+  const fails = [];
+  if (!xml) return { fails };
+
+  // 1) 非 6 位十六进制 <a:srgbClr>
+  for (const m of xml.matchAll(/<a:srgbClr\b([^>]*?)\/?>/gi)) {
+    const attrs = parseAttrs(m[1]);
+    const val = attrs.val ?? '';
+    if (!/^[0-9A-Fa-f]{6}$/.test(val)) {
+      fails.push({
+        structural: !isTemplatePart,
+        sig: `srgbClr:${partPath}:${val}`,
+        msg: `${partPath}: 非法 <a:srgbClr val="${val}"/>（必须为 6 位十六进制，不能写入主题色名、# 前缀或 8 位 RGBA）`,
+      });
+    }
+  }
+
+  // 2) 非法 <a:prstDash>
+  for (const m of xml.matchAll(/<a:prstDash\b([^>]*?)\/?>/gi)) {
+    const attrs = parseAttrs(m[1]);
+    const val = attrs.val ?? '';
+    if (!VALID_PRST_DASH.has(val)) {
+      fails.push({
+        structural: !isTemplatePart,
+        sig: `prstDash:${partPath}:${val}`,
+        msg: `${partPath}: 非法 <a:prstDash val="${val}"/>（不在 ECMA-376 标准枚举值内）`,
+      });
+    }
+  }
+
+  // 3) NaN / Infinity 坐标与渐变/边界参数
+  for (const m of xml.matchAll(/<a:(off|ext|chOff|chExt)\b([^>]*?)\/?>/gi)) {
+    const tag = m[1];
+    const attrs = parseAttrs(m[2]);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (['x', 'y', 'cx', 'cy'].includes(k)) {
+        if (/NaN|Infinity/i.test(v) || !Number.isFinite(Number(v))) {
+          fails.push({
+            structural: true,
+            sig: `bad-coord:${partPath}:${tag}:${k}:${v}`,
+            msg: `${partPath}: <a:${tag} ${k}="${v}"/> 包含非法坐标（NaN/Infinity 或非数字）`,
+          });
+        }
+      }
+    }
+  }
+  for (const m of xml.matchAll(/\b(lim|pos)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+    const attrName = m[1];
+    const val = m[2] ?? m[3] ?? '';
+    if (/(?:^|[^A-Za-z])(?:NaN|Infinity)(?:$|[^A-Za-z])/i.test(val)) {
+      fails.push({
+        structural: true,
+        sig: `bad-lim:${partPath}:${attrName}:${val}`,
+        msg: `${partPath}: 属性 ${attrName}="${val}" 包含 NaN/Infinity（会触发 PowerPoint 损坏修复）`,
+      });
+    }
+  }
+
+  // 4) <a:tblPr> 内重复 <a:tableStyleId>
+  for (const tblPr of findElements(xml, 'a:tblPr')) {
+    const styleIds = findElements(tblPr.inner, 'a:tableStyleId');
+    if (styleIds.length > 1) {
+      fails.push({
+        structural: true,
+        sig: `dup-tableStyleId:${partPath}`,
+        msg: `${partPath}: <a:tblPr> 包含 ${styleIds.length} 个重复 <a:tableStyleId>`,
+      });
+    }
+  }
+
+  // 5) 空 <p:txBody> 或 <p:nvGrpSpPr>
+  for (const txBody of findElements(xml, 'p:txBody')) {
+    if (txBody.selfClosing || !txBody.inner.trim() || !/<a:p(?:\s|>|\/)/i.test(txBody.inner)) {
+      fails.push({
+        structural: true,
+        sig: `empty-txBody:${partPath}`,
+        msg: `${partPath}: 检测到空 <p:txBody>（缺少必需的 <a:p> 节点，会触发 PowerPoint 修复）`,
+      });
+    }
+  }
+  for (const nvGrp of findElements(xml, 'p:nvGrpSpPr')) {
+    if (nvGrp.selfClosing || !nvGrp.inner.trim() || !/<p:cNvPr\b/i.test(nvGrp.inner)) {
+      fails.push({
+        structural: true,
+        sig: `empty-nvGrpSpPr:${partPath}`,
+        msg: `${partPath}: 检测到空 <p:nvGrpSpPr>（缺少必需的 <p:cNvPr> 节点）`,
+      });
+    }
+  }
+
+  return { fails };
+}
+
+function collectPptxBaseline(origBuf) {
+  const zip = openZip(origBuf);
+  const themeEntry = zip.has('ppt/theme/theme1.xml')
+    ? 'ppt/theme/theme1.xml'
+    : zip.list().find((p) => /^ppt\/theme\/theme\d+\.xml$/i.test(p));
+  const themeXml = themeEntry ? zip.getText(themeEntry) : null;
+  const themeFonts = extractThemeFonts(themeXml);
+
+  const themeFontWarns = new Set();
+  for (const f of [
+    themeFonts.majorLatin,
+    themeFonts.majorEa,
+    themeFonts.minorLatin,
+    themeFonts.minorEa,
+    themeFonts.majorHans,
+    themeFonts.majorHant,
+    themeFonts.minorHans,
+    themeFonts.minorHant,
+  ]) {
+    if (!f) continue;
+    if (isMacOsOnlyCjkFont(f)) themeFontWarns.add(`mac:${f.toLowerCase()}`);
+    if (ZHONGSONG_RE.test(f)) themeFontWarns.add(`zhongsong:${f.toLowerCase()}`);
+  }
+  const themeHasEa = Boolean(
+    (themeFonts.majorEa || themeFonts.majorHans) && (themeFonts.minorEa || themeFonts.minorHans),
+  );
+  if (!themeHasEa) themeFontWarns.add('theme-missing-ea');
+
+  const templateSchemaSigs = new Set();
+  const templateParts = zip
+    .list()
+    .filter((p) => /^ppt\/(?:theme|slideMasters|slideLayouts)\/[^/]+\.xml$/i.test(p));
+  for (const part of templateParts) {
+    const res = inspectDrawingMlPartForRepair(part, zip.getText(part) || '', true);
+    for (const f of res.fails) {
+      if (!f.structural) templateSchemaSigs.add(f.sig);
+    }
+  }
+
+  const zipDirEntries = new Set(zip.list().filter((p) => p.endsWith('/')));
+  const slideXmlSet = new Set();
+  for (const p of zip.list().filter((x) => /^ppt\/slides\/slide\d+\.xml$/i.test(x))) {
+    slideXmlSet.add(zip.getText(p) || '');
+  }
+
+  return {
+    themeFontWarns,
+    templateSchemaSigs,
+    zipDirEntries,
+    slideXmlSet,
+  };
+}
+
 // ---------- PPTX 分析器 ----------
 
-function analyzePptx(buf, options) {
+function analyzePptx(buf, options, baseline = null) {
   const zip = openZip(buf);
   const presXml = zip.getText('ppt/presentation.xml');
   if (!presXml) {
@@ -811,13 +1189,13 @@ function analyzePptx(buf, options) {
     ? 'ppt/slideMasters/slideMaster1.xml'
     : zip.list().find((p) => /^ppt\/slideMasters\/slideMaster\d+\.xml$/i.test(p));
   const masterXml = masterEntry ? zip.getText(masterEntry) : null;
-  const clrMap = parseClrMap(masterXml);
-  const masterBg = extractSlideBgColor(masterXml, schemeColors, clrMap);
+  const masterClrMap = parseClrMap(masterXml);
+  const masterBg = extractSlideBgInfo(masterXml, schemeColors, masterClrMap);
 
-  const defaultBgHex = schemeColors[clrMap.bg1] || schemeColors.lt1 || '#FFFFFF';
-  const defaultTxHex = schemeColors[clrMap.tx1] || schemeColors.dk1 || '#000000';
-  const defaultBg = { color: parseColor(defaultBgHex), hex: defaultBgHex, source: `theme:${clrMap.bg1}(${defaultBgHex})` };
-  const defaultTx = { color: parseColor(defaultTxHex), hex: defaultTxHex, source: `theme:${clrMap.tx1}(${defaultTxHex})` };
+  const defaultBgHex = schemeColors[masterClrMap.bg1] || schemeColors.lt1 || '#FFFFFF';
+  const defaultTxHex = schemeColors[masterClrMap.tx1] || schemeColors.dk1 || '#000000';
+  const defaultBg = { kind: 'solid', color: parseColor(defaultBgHex), hex: defaultBgHex, source: `theme:${masterClrMap.bg1}(${defaultBgHex})` };
+  const defaultTx = { color: parseColor(defaultTxHex), hex: defaultTxHex, source: `theme:${masterClrMap.tx1}(${defaultTxHex})` };
 
   // 3) 确定幻灯片顺序
   const presRels = parseRelsMap(zip.getText('ppt/_rels/presentation.xml.rels'));
@@ -845,59 +1223,166 @@ function analyzePptx(buf, options) {
       });
   }
 
-  // 4) 收集图表 XML（3D 图表扫描）
+  // 4) 收集图表 XML（3D 图表扫描 + Check 11 图表损坏校验）
   const chart3DHits = [];
+  const ooxmlRepairFails = [];
+  const ooxmlRepairWarns = [];
+  let suppressedFromOriginal = 0;
+
   const chartEntries = zip.list().filter((p) => /^ppt\/charts\/chart\d+\.xml$/i.test(p));
   for (const ce of chartEntries) {
     const cXml = zip.getText(ce) || '';
     for (const m of cXml.matchAll(CHART_3D_RE)) {
       chart3DHits.push(`${ce}: <${m[1]}>`);
     }
+    const cRepair = inspectChartXmlForRepair(ce, cXml);
+    for (const item of cRepair.fails) ooxmlRepairFails.push(item.msg);
+    const dRepair = inspectDrawingMlPartForRepair(ce, cXml, false);
+    for (const item of dRepair.fails) ooxmlRepairFails.push(item.msg);
+  }
+
+  // 扫描主题/母版/版式部件的 DrawingML 修复规则（支持 --original 抑制模板继承的非结构项）
+  const templateParts = zip
+    .list()
+    .filter((p) => /^ppt\/(?:theme|slideMasters|slideLayouts)\/[^/]+\.xml$/i.test(p));
+  for (const part of templateParts) {
+    const tRepair = inspectDrawingMlPartForRepair(part, zip.getText(part) || '', true);
+    for (const item of tRepair.fails) {
+      if (!item.structural && baseline && baseline.templateSchemaSigs.has(item.sig)) {
+        suppressedFromOriginal += 1;
+        continue;
+      }
+      ooxmlRepairFails.push(item.msg);
+    }
+  }
+
+  // 检查 ZIP 目录条目（如 ppt/slides/）
+  const zipDirEntries = zip.list().filter((p) => p.endsWith('/'));
+  const newZipDirEntries = baseline
+    ? zipDirEntries.filter((e) => !baseline.zipDirEntries.has(e))
+    : zipDirEntries;
+  if (baseline && zipDirEntries.length > newZipDirEntries.length) {
+    suppressedFromOriginal += zipDirEntries.length - newZipDirEntries.length;
+  }
+  if (newZipDirEntries.length > 0) {
+    ooxmlRepairWarns.push(
+      `ZIP 归档含 ${newZipDirEntries.length} 条冗余目录项（如 ${newZipDirEntries.slice(0, 3).join(', ')}），建议打包时去除目录项以保证云端协同编辑兼容`,
+    );
   }
 
   // 5) 遍历每页幻灯片
   const slides = [];
   const allFontFamilies = new Set();
   const simsunHits = [];
+  const zhongsongWarns = [];
   const macOnlyFontHits = [];
   const missingEaSlides = [];
   const nonThemeColors = new Set();
+  const cjkSpcWarns = [];
+  const notesOwners = new Map();
+  const tagsOwners = new Map();
 
-  // 记录主题字体
-  for (const f of [themeFonts.majorLatin, themeFonts.majorEa, themeFonts.minorLatin, themeFonts.minorEa]) {
-    if (f) {
-      allFontFamilies.add(f);
-      if (SIMSUN_RE.test(f)) simsunHits.push(`theme1.xml (${f})`);
-      if (isMacOsOnlyCjkFont(f) && !hasEmbeddedFonts) macOnlyFontHits.push(`theme1.xml (${f})`);
+  // 记录主题字体（含 <a:font script="Hans|Hant">）
+  const themeFontItems = [
+    { role: 'majorLatin', name: themeFonts.majorLatin },
+    { role: 'majorEa', name: themeFonts.majorEa },
+    { role: 'minorLatin', name: themeFonts.minorLatin },
+    { role: 'minorEa', name: themeFonts.minorEa },
+    { role: 'majorFont[Hans]', name: themeFonts.majorHans },
+    { role: 'majorFont[Hant]', name: themeFonts.majorHant },
+    { role: 'minorFont[Hans]', name: themeFonts.minorHans },
+    { role: 'minorFont[Hant]', name: themeFonts.minorHant },
+  ];
+  for (const item of themeFontItems) {
+    const f = item.name;
+    if (!f) continue;
+    allFontFamilies.add(f);
+    if (SIMSUN_RE.test(f)) {
+      simsunHits.push(`theme1.xml ${item.role} (${f})`);
+    }
+    if (ZHONGSONG_RE.test(f)) {
+      if (baseline && baseline.themeFontWarns.has(`zhongsong:${f.toLowerCase()}`)) {
+        suppressedFromOriginal += 1;
+      } else {
+        zhongsongWarns.push(`theme1.xml ${item.role} (${f})`);
+      }
+    }
+    if (isMacOsOnlyCjkFont(f) && !hasEmbeddedFonts) {
+      if (baseline && baseline.themeFontWarns.has(`mac:${f.toLowerCase()}`)) {
+        suppressedFromOriginal += 1;
+      } else {
+        macOnlyFontHits.push(`theme1.xml ${item.role} (${f})`);
+      }
     }
   }
 
-  const themeHasEa = Boolean(themeFonts.majorEa && themeFonts.minorEa);
+  const themeHasEa = Boolean(
+    (themeFonts.majorEa || themeFonts.majorHans) && (themeFonts.minorEa || themeFonts.minorHans),
+  );
 
   for (let sIdx = 0; sIdx < slideEntries.length; sIdx += 1) {
     const slidePath = slideEntries[sIdx];
     const slideNum = sIdx + 1;
     const slideXml = zip.getText(slidePath) || '';
+    const isUnchangedFromOriginal = Boolean(baseline && baseline.slideXmlSet.has(slideXml));
 
-    // 也扫描内联在 slideXml 里的 3D 图表节点
+    // 也扫描内联在 slideXml 里的 3D 图表节点与 DrawingML 损坏项
     for (const m of slideXml.matchAll(CHART_3D_RE)) {
       chart3DHits.push(`第 ${slideNum} 页: <${m[1]}>`);
     }
+    const slRepair = inspectDrawingMlPartForRepair(`第 ${slideNum} 页 (${slidePath})`, slideXml, false);
+    for (const item of slRepair.fails) ooxmlRepairFails.push(item.msg);
 
-    // 尝试查找该页对应的 slideLayout 背景
+    // 尝试查找该页对应的 slideLayout 背景、clrMapOvr 与关系校验
     let layoutBg = null;
+    let layoutClrMap = masterClrMap;
     const slideFile = slidePath.split('/').pop();
-    const slideRels = parseRelsMap(zip.getText(`ppt/slides/_rels/${slideFile}.rels`));
-    for (const rel of slideRels.values()) {
-      if (rel.type.endsWith('/slideLayout') || /slideLayouts\/slideLayout/i.test(rel.target)) {
-        const layoutPath = resolveRelPath('ppt/slides', rel.target);
-        const layoutXml = zip.getText(layoutPath);
-        if (layoutXml) layoutBg = extractSlideBgColor(layoutXml, schemeColors, clrMap);
-        break;
+    const slideRelsList = parseRelsList(zip.getText(`ppt/slides/_rels/${slideFile}.rels`));
+    let slideLayoutRelCount = 0;
+    for (const rel of slideRelsList) {
+      const isLayout = rel.type.endsWith('/slideLayout') || /slideLayouts\/slideLayout/i.test(rel.target);
+      if (isLayout) {
+        slideLayoutRelCount += 1;
+        if (slideLayoutRelCount === 1) {
+          const layoutPath = resolveRelPath('ppt/slides', rel.target);
+          const layoutXml = zip.getText(layoutPath);
+          if (layoutXml) {
+            layoutClrMap = parseClrMapOvr(layoutXml, masterClrMap);
+            layoutBg = extractSlideBgInfo(layoutXml, schemeColors, layoutClrMap);
+          }
+        }
+      }
+      if (rel.type.endsWith('/notesSlide') || /notesSlides\/notesSlide/i.test(rel.target)) {
+        const target = resolveRelPath('ppt/slides', rel.target);
+        if (!notesOwners.has(target)) notesOwners.set(target, []);
+        notesOwners.get(target).push(slideNum);
+      }
+      if (rel.type.endsWith('/tags') || /tags\/tag\d+\.xml/i.test(rel.target)) {
+        const target = resolveRelPath('ppt/slides', rel.target);
+        if (!tagsOwners.has(target)) tagsOwners.set(target, []);
+        tagsOwners.get(target).push(slideNum);
       }
     }
+    if (slideLayoutRelCount > 1) {
+      ooxmlRepairFails.push(`第 ${slideNum} 页 (${slideFile}.rels) 存在 ${slideLayoutRelCount} 条重复 slideLayout 关系（每页仅允许 1 条）`);
+    }
 
-    const slideBg = extractSlideBgColor(slideXml, schemeColors, clrMap) || layoutBg || masterBg || defaultBg;
+    const slideClrMap = parseClrMapOvr(slideXml, layoutClrMap);
+    const slideDefaultBgHex = schemeColors[slideClrMap.bg1] || defaultBgHex;
+    const slideDefaultTxHex = schemeColors[slideClrMap.tx1] || defaultTxHex;
+    const slideDefaultBg = {
+      kind: 'solid',
+      color: parseColor(slideDefaultBgHex),
+      hex: slideDefaultBgHex,
+      source: `clrMap:${slideClrMap.bg1}(${slideDefaultBgHex})`,
+    };
+    const slideDefaultTx = {
+      color: parseColor(slideDefaultTxHex),
+      hex: slideDefaultTxHex,
+      source: `clrMap:${slideClrMap.tx1}(${slideDefaultTxHex})`,
+    };
+
+    const slideBg = extractSlideBgInfo(slideXml, schemeColors, slideClrMap) || layoutBg || masterBg || slideDefaultBg;
 
     // 扫描该页非主题 srgbClr
     for (const m of slideXml.matchAll(/<a:srgbClr\b[^>]*val=["']([0-9A-Fa-f]{6})["']/gi)) {
@@ -919,11 +1404,12 @@ function analyzePptx(buf, options) {
       let bulletCount = 0;
       let insets = { ...defaultInsets };
       let autoFit = 'none';
+      let fontScale = 1;
       let monoRuns = 0;
       let fontNamedRuns = 0;
 
       if (!txBodyInner) {
-        return { runs, paragraphs, fullText: '', bulletCount, insets, autoFit, isMonospace: false };
+        return { runs, paragraphs, fullText: '', bulletCount, insets, autoFit, fontScale, isMonospace: false };
       }
 
       const bodyPr = findElements(txBodyInner, 'a:bodyPr')[0];
@@ -933,8 +1419,18 @@ function analyzePptx(buf, options) {
         if (ba.rIns !== undefined && Number.isFinite(Number(ba.rIns))) insets.r = Number(ba.rIns);
         if (ba.tIns !== undefined && Number.isFinite(Number(ba.tIns))) insets.t = Number(ba.tIns);
         if (ba.bIns !== undefined && Number.isFinite(Number(ba.bIns))) insets.b = Number(ba.bIns);
+        const normM = bodyPr.inner.match(/<a:normAutofit\b([^>]*?)\/?>/i);
         if (/<a:spAutoFit\b/i.test(bodyPr.inner)) autoFit = 'spAutoFit';
-        else if (/<a:normAutofit\b/i.test(bodyPr.inner)) autoFit = 'normAutofit';
+        else if (normM) {
+          autoFit = 'normAutofit';
+          const na = parseAttrs(normM[1]);
+          if (na.fontScale !== undefined) {
+            const fsVal = Number(na.fontScale);
+            if (Number.isFinite(fsVal) && fsVal > 0) {
+              fontScale = fsVal / 100000;
+            }
+          }
+        }
       }
 
       const paras = findElements(txBodyInner, 'a:p');
@@ -950,7 +1446,7 @@ function analyzePptx(buf, options) {
 
         const defRPr = pPr ? findElements(pPrInner, 'a:defRPr')[0] : null;
         const defSz = defRPr && defRPr.attrs.sz ? parseInt(defRPr.attrs.sz, 10) : null;
-        const defFill = defRPr ? extractSolidFillColor(defRPr.inner, schemeColors, clrMap) : null;
+        const defFill = defRPr ? extractDirectSolidFillColor(defRPr.inner, schemeColors, slideClrMap) : null;
 
         let lnSpcMult = null;
         let lnSpcPts = null;
@@ -984,10 +1480,22 @@ function analyzePptx(buf, options) {
 
           const rPr = findElements(unit.inner, 'a:rPr')[0];
           const rSz = rPr && rPr.attrs.sz ? parseInt(rPr.attrs.sz, 10) : defSz;
-          const rFill = (rPr ? extractSolidFillColor(rPr.inner, schemeColors, clrMap) : null) || defFill;
+          // 仅取 <a:rPr> 直接子元素 <a:solidFill>，避免误抓文字描边 <a:ln><a:solidFill>
+          const rFill = (rPr ? extractDirectSolidFillColor(rPr.inner, schemeColors, slideClrMap) : null) || defFill;
           const latM = rPr ? rPr.inner.match(/<a:latin\b[^>]*typeface=["']([^"']*)["']/i) : null;
           const eaM = rPr ? rPr.inner.match(/<a:ea\b[^>]*typeface=["']([^"']*)["']/i) : null;
           const csM = rPr ? rPr.inner.match(/<a:cs\b[^>]*typeface=["']([^"']*)["']/i) : null;
+
+          // CJK letter-spacing 检查（spc > 5% 字号）
+          if (rPr && rPr.attrs.spc !== undefined && hasCjkText(unitText)) {
+            const spc = Number(rPr.attrs.spc);
+            const baseSz = rSz || 1800;
+            if (Number.isFinite(spc) && spc > 0 && baseSz > 0 && spc / baseSz > 0.05) {
+              cjkSpcWarns.push(
+                `第 ${slideNum} 页中文字符间距过宽（spc=${(spc / 100).toFixed(1)}pt，占字号 ${((spc / baseSz) * 100).toFixed(1)}% > 5%）：「${snippet(unitText, 14)}」`,
+              );
+            }
+          }
 
           const latFont = latM ? resolveThemeFontAlias(decodeXmlEntities(latM[1]).trim(), themeFonts) : '';
           const eaFont = eaM ? resolveThemeFontAlias(decodeXmlEntities(eaM[1]).trim(), themeFonts) : '';
@@ -1002,14 +1510,20 @@ function analyzePptx(buf, options) {
             if (!fn) continue;
             allFontFamilies.add(fn);
             if (SIMSUN_RE.test(fn)) simsunHits.push(`第 ${slideNum} 页 (${fn})`);
-            if (isMacOsOnlyCjkFont(fn) && !hasEmbeddedFonts) macOnlyFontHits.push(`第 ${slideNum} 页 (${fn})`);
+            if (ZHONGSONG_RE.test(fn) && !isUnchangedFromOriginal) zhongsongWarns.push(`第 ${slideNum} 页 (${fn})`);
+            if (isMacOsOnlyCjkFont(fn) && !hasEmbeddedFonts && !isUnchangedFromOriginal) {
+              macOnlyFontHits.push(`第 ${slideNum} 页 (${fn})`);
+            }
           }
 
-          const pt = rSz ? rSz / 100 : null;
+          const rawPt = rSz ? rSz / 100 : null;
+          const pt = rawPt !== null ? rawPt * fontScale : null;
           runs.push({
             text: unitText,
             szHundredths: rSz,
+            rawPt,
             pt,
+            fontScale,
             fill: rFill,
             latFont,
             eaFont,
@@ -1043,11 +1557,31 @@ function analyzePptx(buf, options) {
         bulletCount,
         insets,
         autoFit,
+        fontScale,
         isMonospace: fontNamedRuns > 0 && monoRuns / fontNamedRuns >= 0.6,
       };
     };
 
     const spTree = findElements(slideXml, 'p:spTree')[0];
+    // 收集该页所有存活形状 ID，供 <p:timing> 孤立 spid 检查使用
+    const liveShapeIds = new Set();
+    if (spTree) {
+      for (const m of spTree.inner.matchAll(/<p:cNvPr\b([^>]*?)\/?>/gi)) {
+        const id = parseAttrs(m[1]).id;
+        if (id) liveShapeIds.add(id);
+      }
+    }
+    for (const timing of findElements(slideXml, 'p:timing')) {
+      for (const m of timing.inner.matchAll(/<p:(spTgt|bldP|bldGraphic)\b([^>]*?)\/?>/gi)) {
+        const spid = parseAttrs(m[2]).spid;
+        if (spid && !liveShapeIds.has(spid)) {
+          ooxmlRepairFails.push(
+            `第 ${slideNum} 页 <p:timing> 中 <p:${m[1]} spid="${spid}"/> 指向已删除/不存在的形状（会触发 PowerPoint 修复）`,
+          );
+        }
+      }
+    }
+
     const walkContainer = (containerInner, grpTransform) => {
       const children = findDirectChildren(containerInner, new Set(['p:sp', 'p:pic', 'p:graphicFrame', 'p:grpSp', 'p:cxnSp']));
       for (const node of children) {
@@ -1076,7 +1610,7 @@ function analyzePptx(buf, options) {
           let lineFill = null;
           if (spPr) {
             const ln = findDirectChildren(spPr.inner, new Set(['a:ln']))[0];
-            if (ln) lineFill = extractSolidFillColor(ln.inner, schemeColors, clrMap);
+            if (ln) lineFill = extractDirectSolidFillColor(ln.inner, schemeColors, slideClrMap);
           }
           shapes.push({
             kind: 'cxnSp',
@@ -1122,7 +1656,8 @@ function analyzePptx(buf, options) {
               for (let cIdx = 0; cIdx < tcNodes.length; cIdx += 1) {
                 const tc = tcNodes[cIdx];
                 const tcPr = findElements(tc.inner, 'a:tcPr')[0];
-                const cellFill = tcPr ? extractSolidFillColor(tcPr.inner, schemeColors, clrMap) : null;
+                // 仅取 <a:tcPr> 直接子元素 <a:solidFill>，避免把 <a:lnL>/<a:lnB> 边框色误当单元格背景色
+                const cellFill = tcPr ? extractDirectSolidFillColor(tcPr.inner, schemeColors, slideClrMap) : null;
                 const cellTxBody = findElements(tc.inner, 'a:txBody')[0];
                 const parsed = parseTxBody(cellTxBody ? cellTxBody.inner : '', { l: 91440, r: 91440, t: 45720, b: 45720 });
                 if (parsed.fullText) cellTexts.push(parsed.fullText);
@@ -1172,16 +1707,44 @@ function analyzePptx(buf, options) {
           const prstGeom = prstM ? prstM[1] : '';
           const hasOuterShadow = Boolean(spPr && /<a:outerShdw\b/i.test(spPr.inner));
 
-          // 区分形状自身填充（不能把 <a:ln><a:solidFill> 误当成形状底色！）
+          // 区分形状自身填充（禁止把 <a:ln><a:solidFill> 误当形状底色；兼容 gradFill/blipFill 与 <p:style><a:fillRef>）
           let shapeFill = null;
+          let shapeFillKind = 'none';
+          let hasExplicitNoFill = false;
           let lineFill = null;
           if (spPr) {
-            const spPrChildren = findDirectChildren(spPr.inner, new Set(['a:solidFill', 'a:ln']));
+            const spPrChildren = findDirectChildren(
+              spPr.inner,
+              new Set(['a:solidFill', 'a:gradFill', 'a:blipFill', 'a:pattFill', 'a:noFill', 'a:ln']),
+            );
             for (const ch of spPrChildren) {
               if (ch.tag === 'a:solidFill') {
-                shapeFill = resolveOoxmlColorNode(ch.inner, schemeColors, clrMap);
+                shapeFill = resolveOoxmlColorNode(ch.inner, schemeColors, slideClrMap);
+                if (shapeFill) shapeFillKind = 'solid';
+              } else if (ch.tag === 'a:gradFill') {
+                shapeFillKind = 'gradient';
+              } else if (ch.tag === 'a:blipFill') {
+                shapeFillKind = 'image';
+              } else if (ch.tag === 'a:pattFill') {
+                shapeFillKind = 'pattern';
+              } else if (ch.tag === 'a:noFill') {
+                hasExplicitNoFill = true;
               } else if (ch.tag === 'a:ln') {
-                lineFill = extractSolidFillColor(ch.inner, schemeColors, clrMap);
+                lineFill = extractDirectSolidFillColor(ch.inner, schemeColors, slideClrMap);
+              }
+            }
+          }
+
+          if (!hasExplicitNoFill && shapeFillKind === 'none') {
+            const styleNode = findDirectChildren(node.inner, new Set(['p:style']))[0];
+            if (styleNode) {
+              const fillRef = findDirectChildren(styleNode.inner, new Set(['a:fillRef']))[0];
+              if (fillRef && fillRef.attrs.idx && fillRef.attrs.idx !== '0') {
+                const refColor = resolveOoxmlColorNode(fillRef.inner, schemeColors, slideClrMap);
+                if (refColor) {
+                  shapeFill = refColor;
+                  shapeFillKind = 'solid';
+                }
               }
             }
           }
@@ -1196,6 +1759,7 @@ function analyzePptx(buf, options) {
             prstGeom,
             box,
             shapeFill,
+            shapeFillKind,
             lineFill,
             hasOuterShadow,
             text: parsed.fullText,
@@ -1203,8 +1767,12 @@ function analyzePptx(buf, options) {
             paragraphs: parsed.paragraphs,
             insets: parsed.insets,
             autoFit: parsed.autoFit,
+            fontScale: parsed.fontScale,
             isMonospace: parsed.isMonospace,
             bulletCount: parsed.bulletCount,
+            backingBgInfo: null,
+            backingContainer: null,
+            overlaidTexts: [],
           });
         }
       }
@@ -1212,25 +1780,100 @@ function analyzePptx(buf, options) {
 
     if (spTree) walkContainer(spTree.inner, null);
 
+    // 按 spTree z-order 为透明文本框回溯底层填充矩形/容器/底图（解决 python-pptx/PptxGenJS 叠层）
+    const slideArea = slideW * slideH;
+    for (let i = 0; i < shapes.length; i += 1) {
+      const sh = shapes[i];
+      if (sh.kind !== 'sp' || !sh.text || !sh.box || sh.shapeFillKind !== 'none') continue;
+      for (let j = i - 1; j >= 0; j -= 1) {
+        const bgSh = shapes[j];
+        if (!bgSh.box || !coversShape(bgSh.box, sh.box)) continue;
+        const bgAreaRatio = slideArea > 0 ? (bgSh.box.cx * bgSh.box.cy) / slideArea : 0;
+
+        if (!sh.backingContainer && bgSh.kind === 'sp' && !bgSh.text && (bgSh.shapeFillKind !== 'none' || bgSh.lineFill) && bgAreaRatio < 0.85) {
+          sh.backingContainer = bgSh;
+          bgSh.overlaidTexts.push(sh);
+        }
+
+        if (!sh.backingBgInfo) {
+          if (bgSh.kind === 'pic') {
+            sh.backingBgInfo = { kind: 'image', color: null, hex: null, source: 'backing:pic' };
+            break;
+          }
+          if (bgSh.kind === 'sp') {
+            if (bgSh.shapeFillKind === 'gradient' || bgSh.shapeFillKind === 'image' || bgSh.shapeFillKind === 'pattern') {
+              sh.backingBgInfo = { kind: bgSh.shapeFillKind, color: null, hex: null, source: `backing:${bgSh.shapeFillKind}` };
+              break;
+            }
+            if (bgSh.shapeFillKind === 'solid' && bgSh.shapeFill) {
+              if (bgSh.shapeFill.color.a < 1) {
+                if (slideBg.kind === 'solid') {
+                  const baseRgb = slideBg.color.a < 1 ? composite(slideBg.color, { r: 255, g: 255, b: 255, a: 1 }) : slideBg.color;
+                  const comp = composite(bgSh.shapeFill.color, baseRgb);
+                  sh.backingBgInfo = { kind: 'solid', color: comp, hex: normalizeRgbHex(comp), source: bgSh.shapeFill.source };
+                } else {
+                  sh.backingBgInfo = { kind: slideBg.kind, color: null, hex: null, source: 'backing:alpha-over-nonsolid' };
+                }
+              } else {
+                sh.backingBgInfo = { kind: 'solid', color: bgSh.shapeFill.color, hex: bgSh.shapeFill.hex, source: bgSh.shapeFill.source };
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 统计纯矢量图形元素数（不含空白占位框与全幅背景矩形），防止纯矢量图示页被误判空白
+    let vectorVisualCount = 0;
+    for (const sh of shapes) {
+      if (sh.kind === 'cxnSp' && sh.box && sh.box.cx + sh.box.cy > 0) {
+        vectorVisualCount += 1;
+      } else if (sh.kind === 'sp' && !sh.phType && sh.box && sh.box.cx > 0 && sh.box.cy > 0) {
+        const ratio = slideArea > 0 ? (sh.box.cx * sh.box.cy) / slideArea : 0;
+        if (ratio < 0.90 && (sh.shapeFillKind !== 'none' || sh.lineFill)) {
+          vectorVisualCount += 1;
+        }
+      }
+    }
+
     const allSlideText = shapes.map((s) => s.text).filter(Boolean).join('\n');
     const isAppendix = /@slide-appendix/i.test(allSlideText) || /<!--\s*@slide-appendix\s*-->/i.test(slideXml);
     if (hasCjkText(allSlideText) && !themeHasEa && !slideExplicitEaFound) {
-      missingEaSlides.push(slideNum);
+      if (baseline && baseline.themeFontWarns.has('theme-missing-ea') && isUnchangedFromOriginal) {
+        suppressedFromOriginal += 1;
+      } else {
+        missingEaSlides.push(slideNum);
+      }
     }
 
     slides.push({
       slideNum,
       path: slidePath,
       bg: slideBg,
+      defaultTx: slideDefaultTx,
       shapes,
       picCount,
       graphicFrameCount,
+      vectorVisualCount,
       text: allSlideText,
       isAppendix,
     });
   }
 
-  // ---------- 执行 10 项检查 ----------
+  // 检查多页共享同一 notesSlide 或 <p:tags> 部件
+  for (const [target, owners] of notesOwners.entries()) {
+    if (owners.length > 1) {
+      ooxmlRepairFails.push(`多页幻灯片（第 ${owners.join('、')} 页）共享同一备注部件 ${target}（会触发 PowerPoint 文件修复）`);
+    }
+  }
+  for (const [target, owners] of tagsOwners.entries()) {
+    if (owners.length > 1) {
+      ooxmlRepairFails.push(`多页幻灯片（第 ${owners.join('、')} 页）共享同一标签部件 ${target}（会触发 PowerPoint 文件修复）`);
+    }
+  }
+
+  // ---------- 执行 11 项检查 ----------
   const checks = [];
 
   // Check 1: aspect-ratio
@@ -1287,10 +1930,14 @@ function analyzePptx(buf, options) {
   // Check 2: cjk-font-safety
   {
     const uniqueSimsun = [...new Set(simsunHits)];
+    const uniqueZhongsong = [...new Set(zhongsongWarns)];
     const uniqueMacOnly = [...new Set(macOnlyFontHits)];
     const details = [];
     if (uniqueSimsun.length > 0) {
       details.push(`禁用宋体假粗体：${uniqueSimsun.slice(0, 6).join('；')}`);
+    }
+    if (uniqueZhongsong.length > 0) {
+      details.push(`单字重华文中宋/STZhongsong 易触发粗体假粗体（建议改用多字重思源宋体/Noto Serif SC 或无衬线）：${uniqueZhongsong.slice(0, 6).join('；')}`);
     }
     if (missingEaSlides.length > 0) {
       details.push(`缺少东亚字体 <a:ea> 声明（主题与对应页均未显式声明）：第 ${missingEaSlides.slice(0, 8).join('、')} 页`);
@@ -1305,17 +1952,17 @@ function analyzePptx(buf, options) {
           'cjk-font-safety',
           '2. CJK 字体安全',
           'fail',
-          `检测到 SimSun/NSimSun/宋体（共 ${uniqueSimsun.length} 处），Windows 无真实粗体会导致标题模糊假粗体`,
+          `检测到 SimSun/NSimSun/宋体（共 ${uniqueSimsun.length} 处，含主题 Hans/Hant 映射），Windows 无真实粗体会导致标题模糊假粗体`,
           details,
         ),
       );
-    } else if (missingEaSlides.length > 0 || uniqueMacOnly.length > 0) {
+    } else if (uniqueZhongsong.length > 0 || missingEaSlides.length > 0 || uniqueMacOnly.length > 0) {
       checks.push(
         makeCheck(
           'cjk-font-safety',
           '2. CJK 字体安全',
           'warn',
-          `存在跨端 CJK 字体隐患（缺失 a:ea ${missingEaSlides.length} 页，macOS 专属字体 ${uniqueMacOnly.length} 处）`,
+          `存在跨端 CJK 字体隐患（华文中宋 ${uniqueZhongsong.length} 处，缺失 a:ea ${missingEaSlides.length} 页，macOS 专属字体 ${uniqueMacOnly.length} 处）`,
           details,
         ),
       );
@@ -1325,13 +1972,13 @@ function analyzePptx(buf, options) {
           'cjk-font-safety',
           '2. CJK 字体安全',
           'pass',
-          `无 SimSun 假粗体，且东亚字体（a:ea）与跨端字栈声明完整`,
+          `无 SimSun/华文中宋假粗体隐患，且东亚字体（a:ea/Hans）与跨端字栈声明完整`,
         ),
       );
     }
   }
 
-  // 辅助判断：是否为页脚/页码/Source 溯源标注框
+  // 辅助判断：是否为页脚/页码/Source 溯源标注框（修复 JS \b 不匹配中文与 © 的问题）
   const isFooterOrMetaShape = (sh) => {
     if (['ftr', 'sldNum', 'dt'].includes(sh.phType)) return true;
     if (!sh.box) return false;
@@ -1339,16 +1986,21 @@ function analyzePptx(buf, options) {
     const txt = sh.text.trim();
     const looksLikeMeta =
       /^\d+(?:\s*\/\s*\d+)?$/.test(txt) ||
-      /^(?:source|来源|注|参考|©|copyright|confidential)\b/i.test(txt) ||
+      /^(?:(?:source|copyright|confidential)\b|来源|注[：:\s]|参考|©)/i.test(txt) ||
       (txt.length <= 28 && sh.runs.every((r) => !r.pt || r.pt * (REF_HEIGHT_PT / slideHeightPt) <= 14));
     return inBottomStrip && looksLikeMeta;
   };
 
-  // Check 3: font-size-floor (%H 归一化，覆盖普通文本框与 <a:tbl> 表格单元格)
+  // Check 3: font-size-floor (%H 归一化，覆盖 normAutofit fontScale 缩放后真实字号与 <a:tbl> 表格单元格)
   {
     const microFails = [];
     const bodyBelowFloor = [];
     const tableMinPt = Math.min(options.minBodyPt, 14);
+    const fmtRunPt = (r) =>
+      r.fontScale && r.fontScale < 0.999 && r.rawPt
+        ? `${r.rawPt.toFixed(1)}pt×${Math.round(r.fontScale * 100)}%=${r.pt.toFixed(1)}pt`
+        : `${r.pt.toFixed(1)}pt`;
+
     for (const sl of slides) {
       for (const sh of sl.shapes) {
         if (sh.kind === 'sp' && sh.text) {
@@ -1359,11 +2011,11 @@ function analyzePptx(buf, options) {
             const equivPt = r.pt * (REF_HEIGHT_PT / slideHeightPt);
             if (equivPt < 10 - 0.01) {
               microFails.push(
-                `第 ${sl.slideNum} 页「${snippet(r.text, 16)}」${r.pt.toFixed(1)}pt（折合标准画布 ${equivPt.toFixed(1)}pt / ${pctH.toFixed(2)}%H < 10pt 硬底线）`,
+                `第 ${sl.slideNum} 页「${snippet(r.text, 16)}」${fmtRunPt(r)}（折合标准画布 ${equivPt.toFixed(1)}pt / ${pctH.toFixed(2)}%H < 10pt 硬底线）`,
               );
             } else if (!isMeta && equivPt < options.minBodyPt - 0.01) {
               bodyBelowFloor.push(
-                `第 ${sl.slideNum} 页「${snippet(r.text, 16)}」${r.pt.toFixed(1)}pt（折合 ${equivPt.toFixed(1)}pt / ${pctH.toFixed(2)}%H < 正文底线 ${options.minBodyPt}pt）`,
+                `第 ${sl.slideNum} 页「${snippet(r.text, 16)}」${fmtRunPt(r)}（折合 ${equivPt.toFixed(1)}pt / ${pctH.toFixed(2)}%H < 正文底线 ${options.minBodyPt}pt）`,
               );
             }
           }
@@ -1375,11 +2027,11 @@ function analyzePptx(buf, options) {
               const equivPt = r.pt * (REF_HEIGHT_PT / slideHeightPt);
               if (equivPt < 10 - 0.01) {
                 microFails.push(
-                  `第 ${sl.slideNum} 页表格(${cell.row + 1},${cell.col + 1})「${snippet(r.text, 14)}」${r.pt.toFixed(1)}pt（折合 ${equivPt.toFixed(1)}pt / ${pctH.toFixed(2)}%H < 10pt 硬底线）`,
+                  `第 ${sl.slideNum} 页表格(${cell.row + 1},${cell.col + 1})「${snippet(r.text, 14)}」${fmtRunPt(r)}（折合 ${equivPt.toFixed(1)}pt / ${pctH.toFixed(2)}%H < 10pt 硬底线）`,
                 );
               } else if (equivPt < tableMinPt - 0.01) {
                 bodyBelowFloor.push(
-                  `第 ${sl.slideNum} 页表格(${cell.row + 1},${cell.col + 1})「${snippet(r.text, 14)}」${r.pt.toFixed(1)}pt（折合 ${equivPt.toFixed(1)}pt < 表格底线 ${tableMinPt}pt）`,
+                  `第 ${sl.slideNum} 页表格(${cell.row + 1},${cell.col + 1})「${snippet(r.text, 14)}」${fmtRunPt(r)}（折合 ${equivPt.toFixed(1)}pt < 表格底线 ${tableMinPt}pt）`,
                 );
               }
             }
@@ -1415,13 +2067,13 @@ function analyzePptx(buf, options) {
           'font-size-floor',
           '3. %H 归一化字号底线',
           'pass',
-          `全部文本框与表格字号符合 %H 归一化底线（微缩字 >= 10pt，正文 >= ${options.minBodyPt}pt，表格 >= ${tableMinPt}pt）`,
+          `全部文本框（含 normAutofit 缩放）与表格字号符合 %H 归一化底线（微缩字 >= 10pt，正文 >= ${options.minBodyPt}pt，表格 >= ${tableMinPt}pt）`,
         ),
       );
     }
   }
 
-  // Check 4: contrast-projection (复用 ./contrast.mjs)
+  // Check 4: contrast-projection (复用 ./contrast.mjs；支持 z-order 底层填充/fillRef、gradFill/pic 转 WARN、p:clrMapOvr 与 cxnSp 框线)
   {
     const textMin = options.mode === 'projection' ? 5.5 : 4.5;
     const advisoryTarget = options.mode === 'projection' ? 7.0 : null;
@@ -1439,22 +2091,43 @@ function analyzePptx(buf, options) {
       contrastWarns.push(`主题默认文字 ${defaultTx.hex} on ${defaultBg.hex} 对比度 ${baseRatio.toFixed(2)}:1（亮室投影建议 >= 7.0:1）`);
     }
 
-    // 4b) 逐页文本、表格与框线
+    // 4b) 逐页文本、表格与框线（含 p:cxnSp）
     const seenPairs = new Set();
+    const seenNonSolidWarns = new Set();
     for (const sl of slides) {
-      const slBgRgb = sl.bg.color.a < 1 ? composite(sl.bg.color, { r: 255, g: 255, b: 255, a: 1 }) : sl.bg.color;
+      const slBgIsSolid = sl.bg.kind === 'solid' && Boolean(sl.bg.color);
+      const slBgRgb = slBgIsSolid
+        ? sl.bg.color.a < 1
+          ? composite(sl.bg.color, { r: 255, g: 255, b: 255, a: 1 })
+          : sl.bg.color
+        : null;
+      const slDefaultTx = sl.defaultTx || defaultTx;
+
       for (const sh of sl.shapes) {
         if (sh.kind === 'graphicFrame' && sh.tableData) {
           for (const cell of sh.tableData.cells) {
-            const cellBg = cell.fill
-              ? cell.fill.color.a < 1
-                ? composite(cell.fill.color, slBgRgb)
-                : cell.fill.color
-              : slBgRgb;
+            let cellBg = null;
+            if (cell.fill) {
+              if (cell.fill.color.a < 1 && !slBgRgb) {
+                cellBg = null;
+              } else {
+                cellBg = cell.fill.color.a < 1 ? composite(cell.fill.color, slBgRgb) : cell.fill.color;
+              }
+            } else {
+              cellBg = slBgRgb;
+            }
+            if (!cellBg) {
+              const wKey = `${sl.slideNum}|TBL-NONSOLID|${sl.bg.source}`;
+              if (cell.runs.some((r) => r.text.trim()) && !seenNonSolidWarns.has(wKey)) {
+                seenNonSolidWarns.add(wKey);
+                contrastWarns.push(`第 ${sl.slideNum} 页表格位于渐变/图片背景（${sl.bg.source}）之上，请通过门禁 B 渲染图人工核查对比度`);
+              }
+              continue;
+            }
             const cellBgHex = normalizeRgbHex(cellBg);
             for (const r of cell.runs) {
               if (!r.text.trim()) continue;
-              const fgObj = r.fill || defaultTx;
+              const fgObj = r.fill || slDefaultTx;
               const fgRgb = fgObj.color.a < 1 ? composite(fgObj.color, cellBg) : fgObj.color;
               const fgHex = normalizeRgbHex(fgRgb);
               const pairKey = `${sl.slideNum}|TBL|${fgHex}|${cellBgHex}`;
@@ -1476,51 +2149,104 @@ function analyzePptx(buf, options) {
           }
           continue;
         }
+
+        if (sh.kind === 'cxnSp') {
+          if (sh.lineFill && slBgRgb) {
+            const lnRgb = sh.lineFill.color.a < 1 ? composite(sh.lineFill.color, slBgRgb) : sh.lineFill.color;
+            const lnHex = normalizeRgbHex(lnRgb);
+            const slBgHex = normalizeRgbHex(slBgRgb);
+            const lnKey = `${sl.slideNum}|CXN|${lnHex}|${slBgHex}`;
+            if (!seenPairs.has(lnKey)) {
+              seenPairs.add(lnKey);
+              const ratio = contrastRatio(lnRgb, slBgRgb);
+              evaluatedCount += 1;
+              if (ratio < nonTextMin) {
+                contrastFails.push(
+                  `第 ${sl.slideNum} 页连接线/分隔线 ${lnHex} on ${slBgHex} = ${ratio.toFixed(2)}:1（非文字要求 >= ${nonTextMin.toFixed(1)}:1）`,
+                );
+              }
+            }
+          }
+          continue;
+        }
+
         if (sh.kind !== 'sp') continue;
-        const effectiveBg = sh.shapeFill
-          ? sh.shapeFill.color.a < 1
-            ? composite(sh.shapeFill.color, slBgRgb)
-            : sh.shapeFill.color
-          : slBgRgb;
-        const effectiveBgHex = normalizeRgbHex(effectiveBg);
+
+        let effectiveBg = null;
+        let nonSolidSource = null;
+        if (sh.shapeFillKind === 'solid' && sh.shapeFill) {
+          if (sh.shapeFill.color.a < 1 && !slBgRgb) {
+            nonSolidSource = sl.bg.source;
+          } else {
+            effectiveBg = sh.shapeFill.color.a < 1 ? composite(sh.shapeFill.color, slBgRgb) : sh.shapeFill.color;
+          }
+        } else if (sh.shapeFillKind !== 'none') {
+          nonSolidSource = `shape:${sh.shapeFillKind}`;
+        } else if (sh.backingBgInfo) {
+          if (sh.backingBgInfo.kind === 'solid' && sh.backingBgInfo.color) {
+            effectiveBg = sh.backingBgInfo.color;
+          } else {
+            nonSolidSource = sh.backingBgInfo.source;
+          }
+        } else if (slBgRgb) {
+          effectiveBg = slBgRgb;
+        } else {
+          nonSolidSource = sl.bg.source;
+        }
 
         // 检查文字对比度
-        for (const r of sh.runs) {
-          if (!r.text.trim()) continue;
-          const fgObj = r.fill || defaultTx;
-          const fgRgb = fgObj.color.a < 1 ? composite(fgObj.color, effectiveBg) : fgObj.color;
-          const fgHex = normalizeRgbHex(fgRgb);
-          const pairKey = `${sl.slideNum}|T|${fgHex}|${effectiveBgHex}`;
-          if (seenPairs.has(pairKey)) continue;
-          seenPairs.add(pairKey);
+        if (nonSolidSource) {
+          if (sh.runs.some((r) => r.text.trim())) {
+            const wKey = `${sl.slideNum}|NONSOLID|${nonSolidSource}`;
+            if (!seenNonSolidWarns.has(wKey)) {
+              seenNonSolidWarns.add(wKey);
+              contrastWarns.push(
+                `第 ${sl.slideNum} 页文字「${snippet(sh.text, 14)}」位于渐变/图片背景（${nonSolidSource}）之上，静态无法精确算对比度，请通过门禁 B 渲染图核查 >= 7:1`,
+              );
+            }
+          }
+        } else if (effectiveBg) {
+          const effectiveBgHex = normalizeRgbHex(effectiveBg);
+          for (const r of sh.runs) {
+            if (!r.text.trim()) continue;
+            const fgObj = r.fill || slDefaultTx;
+            const fgRgb = fgObj.color.a < 1 ? composite(fgObj.color, effectiveBg) : fgObj.color;
+            const fgHex = normalizeRgbHex(fgRgb);
+            const pairKey = `${sl.slideNum}|T|${fgHex}|${effectiveBgHex}`;
+            if (seenPairs.has(pairKey)) continue;
+            seenPairs.add(pairKey);
 
-          const ratio = contrastRatio(fgRgb, effectiveBg);
-          evaluatedCount += 1;
-          if (ratio < textMin) {
-            contrastFails.push(
-              `第 ${sl.slideNum} 页文字「${snippet(r.text, 14)}」${fgHex} on ${effectiveBgHex} = ${ratio.toFixed(2)}:1（要求 >= ${textMin.toFixed(1)}:1）`,
-            );
-          } else if (advisoryTarget && Number(ratio.toFixed(2)) < advisoryTarget) {
-            contrastWarns.push(
-              `第 ${sl.slideNum} 页文字「${snippet(r.text, 14)}」${fgHex} on ${effectiveBgHex} = ${ratio.toFixed(2)}:1（处于亮室投影边缘区，建议 >= 7.0:1）`,
-            );
+            const ratio = contrastRatio(fgRgb, effectiveBg);
+            evaluatedCount += 1;
+            if (ratio < textMin) {
+              contrastFails.push(
+                `第 ${sl.slideNum} 页文字「${snippet(r.text, 14)}」${fgHex} on ${effectiveBgHex} = ${ratio.toFixed(2)}:1（要求 >= ${textMin.toFixed(1)}:1）`,
+              );
+            } else if (advisoryTarget && Number(ratio.toFixed(2)) < advisoryTarget) {
+              contrastWarns.push(
+                `第 ${sl.slideNum} 页文字「${snippet(r.text, 14)}」${fgHex} on ${effectiveBgHex} = ${ratio.toFixed(2)}:1（处于亮室投影边缘区，建议 >= 7.0:1）`,
+              );
+            }
           }
         }
 
         // 检查显式边框线（非文字 >= 3.0:1）
         if (sh.lineFill) {
-          const lnRgb = sh.lineFill.color.a < 1 ? composite(sh.lineFill.color, slBgRgb) : sh.lineFill.color;
-          const lnHex = normalizeRgbHex(lnRgb);
-          const slBgHex = normalizeRgbHex(slBgRgb);
-          const lnKey = `${sl.slideNum}|L|${lnHex}|${slBgHex}`;
-          if (!seenPairs.has(lnKey)) {
-            seenPairs.add(lnKey);
-            const ratio = contrastRatio(lnRgb, slBgRgb);
-            evaluatedCount += 1;
-            if (ratio < nonTextMin) {
-              contrastFails.push(
-                `第 ${sl.slideNum} 页图形框线 ${lnHex} on ${slBgHex} = ${ratio.toFixed(2)}:1（非文字要求 >= ${nonTextMin.toFixed(1)}:1）`,
-              );
+          const lineBgRgb = sh.backingBgInfo?.kind === 'solid' && sh.backingBgInfo.color ? sh.backingBgInfo.color : slBgRgb;
+          if (lineBgRgb) {
+            const lnRgb = sh.lineFill.color.a < 1 ? composite(sh.lineFill.color, lineBgRgb) : sh.lineFill.color;
+            const lnHex = normalizeRgbHex(lnRgb);
+            const bgHex = normalizeRgbHex(lineBgRgb);
+            const lnKey = `${sl.slideNum}|L|${lnHex}|${bgHex}`;
+            if (!seenPairs.has(lnKey)) {
+              seenPairs.add(lnKey);
+              const ratio = contrastRatio(lnRgb, lineBgRgb);
+              evaluatedCount += 1;
+              if (ratio < nonTextMin) {
+                contrastFails.push(
+                  `第 ${sl.slideNum} 页图形框线 ${lnHex} on ${bgHex} = ${ratio.toFixed(2)}:1（非文字要求 >= ${nonTextMin.toFixed(1)}:1）`,
+                );
+              }
             }
           }
         }
@@ -1543,7 +2269,7 @@ function analyzePptx(buf, options) {
           'contrast-projection',
           '4. 投影/屏显对比度',
           'warn',
-          `共测 ${evaluatedCount} 组均达硬底线 >= ${textMin}:1，但 ${contrastWarns.length} 组处于亮室投影 5.5–7.0:1 边缘区`,
+          `共测 ${evaluatedCount} 组实色对均达硬底线 >= ${textMin}:1，另有 ${contrastWarns.length} 处亮室边缘区或渐变/图片背景待门禁 B 复核`,
           contrastWarns.slice(0, 6),
         ),
       );
@@ -1559,11 +2285,11 @@ function analyzePptx(buf, options) {
     }
   }
 
-  // Check 5: safe-zone-margin
+  // Check 5: safe-zone-margin (对齐 GUIDE.md：外缘 4.5% / 0.60 in 与底部 10% 遮挡带；含 p:graphicFrame 表格/图表越界)
   {
     const tol = EMU_PER_PT; // 1pt 浮点容差
-    const edgeMarginX = 0.04 * slideW;
-    const edgeMarginY = 0.04 * slideH;
+    const edgeMarginX = 0.045 * slideW;
+    const edgeMarginY = 0.045 * slideH;
     const bottomDangerY = 0.90 * slideH;
     const oobFails = [];
     const safeWarns = [];
@@ -1582,10 +2308,10 @@ function analyzePptx(buf, options) {
           continue;
         }
 
-        // 仅对有文本的核心内容框检查外缘 4% 与底部 10% 危险带（豁免页脚/页码）
+        // 仅对有文本的核心内容框检查外缘 4.5% (0.60 in) 与底部 10% 危险带（豁免中英文页脚/页码）
         if (sh.kind === 'sp' && sh.text && !isFooterOrMetaShape(sh)) {
           if (x < edgeMarginX || x2 > slideW - edgeMarginX || y < edgeMarginY) {
-            safeWarns.push(`第 ${sl.slideNum} 页文本 ${label} 进入画布外缘 4% 过扫风险区`);
+            safeWarns.push(`第 ${sl.slideNum} 页文本 ${label} 进入画布外缘 4.5%（0.60 in）过扫风险区`);
           }
           if (y2 > bottomDangerY) {
             safeWarns.push(
@@ -1612,7 +2338,7 @@ function analyzePptx(buf, options) {
           'safe-zone-margin',
           '5. 安全区与画布溢出',
           'warn',
-          `无画布越界，但 ${safeWarns.length} 处核心文本侵入外缘 4% 或底部 10% 遮挡带`,
+          `无画布越界，但 ${safeWarns.length} 处核心文本侵入外缘 4.5%（0.60 in）或底部 10% 遮挡带`,
           safeWarns.slice(0, 8),
         ),
       );
@@ -1622,13 +2348,13 @@ function analyzePptx(buf, options) {
           'safe-zone-margin',
           '5. 安全区与画布溢出',
           'pass',
-          '全部元素位于画布内，核心文本严守外缘 4% 与底部 10% 安全区',
+          '全部元素位于画布内，核心文本严守外缘 4.5%（0.60 in）与底部 10% 安全区',
         ),
       );
     }
   }
 
-  // Check 6: text-overlap-heuristic (文本框垂直爆框估算 + 表格窄列折断 + AABB 重叠检测)
+  // Check 6: text-overlap-heuristic (文本框垂直爆框估算 + 透明文本框叠底色容器判定 + 表格窄列折断 + AABB 重叠检测)
   {
     const overflowFails = [];
     const overflowWarns = [];
@@ -1640,12 +2366,19 @@ function analyzePptx(buf, options) {
     for (const sl of slides) {
       const textBoxes = sl.shapes.filter((sh) => sh.kind === 'sp' && sh.text && sh.box && sh.box.cx > 0 && sh.box.cy > 0);
 
-      // 6a) 固定高度文本框/卡片垂直溢出启发式估算
+      // 6a) 固定高度文本框/卡片（含底层填充容器）垂直溢出启发式估算
       for (const sh of textBoxes) {
         if (sh.autoFit === 'spAutoFit' || isFooterOrMetaShape(sh)) continue;
-        const m = estimateTextBoxMetrics(sh, slideHeightPt);
+        let overrideBoxHpt = null;
+        if (sh.backingContainer && sh.backingContainer.box) {
+          const clampedEmu = Math.min(sh.box.y2, sh.backingContainer.box.y2) - sh.box.y;
+          if (clampedEmu > 0) {
+            overrideBoxHpt = Math.min(sh.box.cy, clampedEmu) / EMU_PER_PT;
+          }
+        }
+        const m = estimateTextBoxMetrics(sh, slideHeightPt, overrideBoxHpt);
         if (!m) continue;
-        const isBounded = Boolean(sh.shapeFill || sh.lineFill);
+        const isBounded = Boolean(sh.shapeFillKind !== 'none' || sh.lineFill || sh.backingContainer);
         if (isBounded) {
           if ((m.totalLines >= 2 && m.rawRatio > 1.25) || m.rawRatio > 1.40) {
             overflowFails.push(
@@ -1731,9 +2464,10 @@ function analyzePptx(buf, options) {
     }
   }
 
-  // Check 7: slide-density
+  // Check 7: slide-density (要点 <= 5 条，表格 <= 5 行[含表头] × 4 列[投屏推荐]/5 列上限，与 GUIDE.md 100% 对齐)
   {
     const failWords = Math.round(options.maxWords * 1.5);
+    const maxColsStrict = options.mode === 'projection' ? 4 : 5;
     const densityFails = [];
     const densityWarns = [];
     let skippedAppendix = 0;
@@ -1750,14 +2484,18 @@ function analyzePptx(buf, options) {
       } else if (counts.total > options.maxWords) {
         densityWarns.push(`第 ${sl.slideNum} 页信息偏密：${counts.total} 词/字（建议 <= ${options.maxWords}）`);
       }
-      if (bullets > 6) {
-        densityWarns.push(`第 ${sl.slideNum} 页项目符号过多：${bullets} 条（建议 <= 6 条）`);
+      if (bullets > 5) {
+        densityWarns.push(`第 ${sl.slideNum} 页项目符号过多：${bullets} 条（建议 <= 5 条）`);
       }
       for (const sh of sl.shapes) {
         if (sh.kind === 'graphicFrame' && sh.tableData) {
-          if (sh.tableData.rows > 6 || sh.tableData.cols > 5) {
+          if (sh.tableData.rows > 5 || sh.tableData.cols > 5) {
             densityWarns.push(
-              `第 ${sl.slideNum} 页主流程表格偏密（${sh.tableData.rows} 行 × ${sh.tableData.cols} 列，建议 <= 5×5，大表移入附录）`,
+              `第 ${sl.slideNum} 页主流程表格偏密（${sh.tableData.rows} 行 × ${sh.tableData.cols} 列，规范要求 <= 5 行(含表头) × 4–5 列，大表请移入附录）`,
+            );
+          } else if (sh.tableData.cols > maxColsStrict) {
+            densityWarns.push(
+              `第 ${sl.slideNum} 页主流程表格列数偏多（${sh.tableData.rows} 行 × ${sh.tableData.cols} 列，现场投屏推荐 <= 5 行(含表头) × 4 列，上限 5 列）`,
             );
           }
         }
@@ -1780,7 +2518,7 @@ function analyzePptx(buf, options) {
           'slide-density',
           '7. 单页信息密度',
           'warn',
-          `${densityWarns.length} 处单页字数（> ${options.maxWords}）、要点（> 6 条）或表格行列偏密`,
+          `${densityWarns.length} 处单页字数（> ${options.maxWords}）、要点（> 5 条）或表格行列偏密`,
           densityWarns.slice(0, 8),
         ),
       );
@@ -1790,17 +2528,18 @@ function analyzePptx(buf, options) {
           'slide-density',
           '7. 单页信息密度',
           'pass',
-          `共检 ${slides.length - skippedAppendix} 页主内容${skippedAppendix ? `（豁免 ${skippedAppendix} 页附录）` : ''}，单页字数、要点数与表格规模均在预算内`,
+          `共检 ${slides.length - skippedAppendix} 页主内容${skippedAppendix ? `（豁免 ${skippedAppendix} 页附录）` : ''}，单页字数、要点数（<= 5）与表格规模（<= 5 行含表头 × 4–5 列）均在预算内`,
         ),
       );
     }
   }
 
-  // Check 8: anti-slop-and-projector (Emoji / 3D 图表 / 装饰投影 / 色块叠硬框 / 卡片墙占比 / 空心卡 / 原始下标与文件前缀)
+  // Check 8: anti-slop-and-projector (Emoji / 3D 图表 / 装饰投影含 p:pic / 色块叠硬框 / 叠层卡片墙占比 / 空心卡 / 原始下标与文件前缀)
   {
     const emojiHits = [];
     const underlineWarns = [];
     const dividerShadowHits = [];
+    const picShadowHits = [];
     const shapeShadowSlides = new Set();
     let shapeShadowCount = 0;
     const fillAndStrokeHits = [];
@@ -1824,6 +2563,12 @@ function analyzePptx(buf, options) {
           }
           continue;
         }
+        if (sh.kind === 'pic') {
+          if (sh.hasOuterShadow) {
+            picShadowHits.push(`第 ${sl.slideNum} 页图片/截图框含 <a:outerShdw> 装饰投影`);
+          }
+          continue;
+        }
         if (sh.kind !== 'sp') continue;
 
         const shArea = sh.box && sh.box.cx > 0 && sh.box.cy > 0 ? sh.box.cx * sh.box.cy : 0;
@@ -1843,11 +2588,24 @@ function analyzePptx(buf, options) {
         }
 
         // 色块填充 + 硬边框双叠检测（跳过极小图标与满出血背景）
-        if (sh.shapeFill && sh.lineFill && areaRatio >= 0.008 && areaRatio <= 0.85) {
+        if (sh.shapeFillKind !== 'none' && sh.lineFill && areaRatio >= 0.008 && areaRatio <= 0.85) {
           fillAndStrokeHits.push(
             `第 ${sl.slideNum} 页「${snippet(sh.text || sh.name || '图形', 14)}」同时含实色填充与描边边框`,
           );
         }
+
+        const isDistinctCardGeom = Boolean(
+          (sh.shapeFillKind !== 'none' || sh.lineFill) &&
+          sh.box &&
+          areaRatio >= 0.02 &&
+          areaRatio <= 0.45 &&
+          sh.box.cy >= 0.065 * slideH &&
+          ((sh.shapeFill && sh.shapeFill.hex !== slBgHex) ||
+            sh.shapeFillKind === 'gradient' ||
+            sh.shapeFillKind === 'image' ||
+            sh.lineFill ||
+            sh.hasOuterShadow),
+        );
 
         if (sh.text) {
           const emojis = extractEmojis(sh.text);
@@ -1870,16 +2628,8 @@ function analyzePptx(buf, options) {
             if (sh.box) titleBoxes.push(sh);
           }
 
-          // 填充文本卡片识别与空心巨卡检测
-          const isDistinctFillCard = Boolean(
-            sh.shapeFill &&
-            sh.box &&
-            areaRatio >= 0.02 &&
-            areaRatio <= 0.45 &&
-            sh.box.cy >= 0.065 * slideH &&
-            (sh.shapeFill.hex !== slBgHex || sh.lineFill || sh.hasOuterShadow),
-          );
-          if (isDistinctFillCard) {
+          // 带自身填充的文本卡片识别与空心巨卡检测
+          if (isDistinctCardGeom && sh.shapeFillKind !== 'none') {
             textCardsOnSlide += 1;
             largeCardAreaOnSlide += areaRatio;
             if (areaRatio >= 0.10) {
@@ -1890,6 +2640,25 @@ function analyzePptx(buf, options) {
                   `第 ${sl.slideNum} 页超大空心卡片（占画布 ${(areaRatio * 100).toFixed(0)}%，仅 ${wc} 词/字）：「${snippet(sh.text, 16)}」`,
                 );
               }
+            }
+          }
+        } else if (isDistinctCardGeom && sh.overlaidTexts && sh.overlaidTexts.length > 0) {
+          // 底层无文本填充/描边矩形 + 上方透明文本框组卡（计入卡片墙与空心卡检测）
+          textCardsOnSlide += 1;
+          largeCardAreaOnSlide += areaRatio;
+          if (areaRatio >= 0.10) {
+            let combinedEstHpt = 0;
+            let combinedWc = 0;
+            for (const ov of sh.overlaidTexts) {
+              const m = estimateTextBoxMetrics(ov, slideHeightPt);
+              if (m) combinedEstHpt += m.estHeightPt;
+              combinedWc += countWordsAndCjk(ov.text).total;
+            }
+            const cardAvailHpt = Math.max((sh.box.cy / EMU_PER_PT) * 0.85, 1);
+            if (combinedEstHpt / cardAvailHpt < 0.30 && combinedWc <= 28) {
+              hollowCardHits.push(
+                `第 ${sl.slideNum} 页超大空心卡片（叠层占画布 ${(areaRatio * 100).toFixed(0)}%，仅 ${combinedWc} 词/字）：「${snippet(sh.overlaidTexts[0].text, 16)}」`,
+              );
             }
           }
         } else if (sh.box && sh.shapeFill && sh.box.cy > 0 && sh.box.cy <= 0.015 * slideH && sh.box.cx >= 0.04 * slideW && sh.box.cx <= 0.35 * slideW) {
@@ -1922,6 +2691,9 @@ function analyzePptx(buf, options) {
     const warns = [...underlineWarns];
     if (dividerShadowHits.length > 0) {
       warns.push(`分隔线/细线投影违规（${dividerShadowHits.length} 处）：${dividerShadowHits[0]}`);
+    }
+    if (picShadowHits.length > 0) {
+      warns.push(`图片/截图框投影违规（${picShadowHits.length} 处，普通截图框禁止加默认投影）：${picShadowHits[0]}`);
     }
     if (shapeShadowCount >= 6 || shapeShadowSlides.size >= 3) {
       warns.push(`全套扁平卡片/框体投影滥用（共 ${shapeShadowCount} 处分布于 ${shapeShadowSlides.size} 页），建议归零默认投影`);
@@ -2006,7 +2778,7 @@ function analyzePptx(buf, options) {
     }
   }
 
-  // Check 10: placeholders-and-blanks
+  // Check 10: placeholders-and-blanks (跳过等宽代码框防误报，不把纯矢量 <p:sp> 图示页误判空白)
   {
     const placeholderFails = [];
     const blankFails = [];
@@ -2014,16 +2786,40 @@ function analyzePptx(buf, options) {
 
     for (const sl of slides) {
       const hasText = sl.text.trim().length > 0;
-      const hasVisual = sl.picCount > 0 || sl.graphicFrameCount > 0;
+      const hasVisual = sl.picCount > 0 || sl.graphicFrameCount > 0 || sl.vectorVisualCount > 0;
       if (!hasText && !hasVisual) {
-        blankFails.push(`第 ${sl.slideNum} 页为空白页（无文字且无图片/图表元素）`);
+        blankFails.push(`第 ${sl.slideNum} 页为空白页（无文字、无图片/图表且无矢量图形元素）`);
         continue;
       }
-      const pHits = findPlaceholders(sl.text, 'pptx');
+      const proseParts = [];
+      const monoParts = [];
+      for (const sh of sl.shapes) {
+        if (sh.kind === 'sp' && sh.text) {
+          if (sh.isMonospace) monoParts.push(sh.text);
+          else proseParts.push(sh.text);
+        } else if (sh.kind === 'graphicFrame' && sh.tableData) {
+          for (const cell of sh.tableData.cells) {
+            if (!cell.text) continue;
+            if (cell.isMonospace) monoParts.push(cell.text);
+            else proseParts.push(cell.text);
+          }
+        } else if (sh.kind === 'graphicFrame' && sh.text) {
+          proseParts.push(sh.text);
+        }
+      }
+      const proseText = proseParts.join('\n');
+      const pHits = findPlaceholders(proseText, 'pptx');
+      // 等宽代码框仅拦显式文本占位符，跳过下划线/双下划线与原始公式防误报
+      const monoText = monoParts.join('\n');
+      if (monoText) {
+        for (const p of PLACEHOLDER_REGEXES.slice(0, 6)) {
+          if (p.re.test(monoText) && !pHits.includes(p.label)) pHits.push(p.label);
+        }
+      }
       if (pHits.length > 0) {
         placeholderFails.push(`第 ${sl.slideNum} 页残留占位符：${pHits.join('、')}`);
       }
-      const fHits = findFakeStats(sl.text);
+      const fHits = findFakeStats(proseText);
       if (fHits.length > 0) {
         fakeStatWarns.push(`第 ${sl.slideNum} 页含疑似虚构/套话指标：${fHits.join('、')}（请核实并附数据来源 Source）`);
       }
@@ -2061,6 +2857,44 @@ function analyzePptx(buf, options) {
     }
   }
 
+  // Check 11: ooxml-repair-safety (PowerPoint 静默损坏 / 文件修复预防)
+  {
+    const uniqueRepairFails = [...new Set(ooxmlRepairFails)];
+    const uniqueRepairWarns = [...new Set([...ooxmlRepairWarns, ...cjkSpcWarns])];
+    const suppressedNote = suppressedFromOriginal > 0 ? `（已按 --original 基线抑制 ${suppressedFromOriginal} 项模板固有提示）` : '';
+
+    if (uniqueRepairFails.length > 0) {
+      checks.push(
+        makeCheck(
+          'ooxml-repair-safety',
+          '11. OOXML 文件修复与损坏预防',
+          'fail',
+          `检测到 ${uniqueRepairFails.length} 处 PowerPoint 静默损坏/修复触发隐患${uniqueRepairWarns.length ? `，另有 ${uniqueRepairWarns.length} 项包结构/字距提醒` : ''}${suppressedNote}`,
+          [...uniqueRepairFails.slice(0, 8), ...uniqueRepairWarns.slice(0, 4)],
+        ),
+      );
+    } else if (uniqueRepairWarns.length > 0) {
+      checks.push(
+        makeCheck(
+          'ooxml-repair-safety',
+          '11. OOXML 文件修复与损坏预防',
+          'warn',
+          `无 PowerPoint 修复硬隐患，但存在 ${uniqueRepairWarns.length} 项包结构或中文宽字距提醒${suppressedNote}`,
+          uniqueRepairWarns.slice(0, 8),
+        ),
+      );
+    } else {
+      checks.push(
+        makeCheck(
+          'ooxml-repair-safety',
+          '11. OOXML 文件修复与损坏预防',
+          'pass',
+          `图表结构、DrawingML 属性、包关系与动画目标全部通过 PowerPoint 防修复校验${suppressedNote}`,
+        ),
+      );
+    }
+  }
+
   return {
     format: 'pptx',
     stats: {
@@ -2068,6 +2902,7 @@ function analyzePptx(buf, options) {
       canvas: `${(slideW / EMU_PER_INCH).toFixed(3)}x${(slideH / EMU_PER_INCH).toFixed(2)} in`,
       fonts: allFontFamilies.size,
       nonThemeColors: nonThemeColors.size,
+      suppressedFromOriginal,
     },
     checks,
   };
@@ -2079,6 +2914,7 @@ function extractCssFontFamilies(css, vars) {
   const declarations = [];
   const primarySet = new Set();
   const simsunHits = [];
+  const zhongsongWarns = [];
   const macWithoutFallback = [];
 
   for (const blk of readBlocks(css)) {
@@ -2101,6 +2937,11 @@ function extractCssFontFamilies(css, vars) {
         if (SIMSUN_RE.test(p)) simsunHits.push(`${blk.selector} { ${prop}: ${p} }`);
       }
 
+      const zm = val.match(ZHONGSONG_RE);
+      if (zm && !MULTI_WEIGHT_SERIF_RE.test(val.slice(0, zm.index))) {
+        zhongsongWarns.push(`${blk.selector} { ${prop}: ${val} }`);
+      }
+
       const firstReal = parts.find((p) => !GENERIC_CSS_FONTS.has(p.toLowerCase()));
       if (firstReal) primarySet.add(firstReal);
 
@@ -2112,7 +2953,7 @@ function extractCssFontFamilies(css, vars) {
     }
   }
 
-  return { declarations, primarySet, simsunHits, macWithoutFallback };
+  return { declarations, primarySet, simsunHits, zhongsongWarns, macWithoutFallback };
 }
 
 function detectHtmlStageHeight(css, js = '') {
@@ -2153,7 +2994,7 @@ function runCssFontSizeCheck(css, htmlForInline, vars, stageH, options) {
   }
 
   const halfPxHits = [];
-  const sub14Fails = [];
+  const microFails = [];
   const bodyFloorHits = [];
 
   const bodySelectorRe = /(?:^|[\s,>+~])(?:p|li|body|\.slide-body|\.body|\.content|\.text)(?:$|[\s,:>+~])|^--(?:slide-)?fs-body$/i;
@@ -2172,14 +3013,14 @@ function runCssFontSizeCheck(css, htmlForInline, vars, stageH, options) {
         halfPxHits.push(`${b.selector} { ${prop}: ${resolved.raw} }`);
       }
 
+      const equivPt = (resolved.px / stageH) * REF_HEIGHT_PT;
       const isRootRemBase = isFsProp && (b.selector === ':root' || b.selector === 'html');
-      if (!isRootRemBase && resolved.px < 14 - 0.01) {
-        sub14Fails.push(`${b.selector} { ${prop}: ${rawVal} (${resolved.px.toFixed(1)}px < 14px) }`);
+      if (!isRootRemBase && equivPt < 10 - 0.01) {
+        microFails.push(`${b.selector} { ${prop}: ${rawVal} (${resolved.px.toFixed(1)}px / 折合 ${equivPt.toFixed(1)}pt < 10pt) }`);
       }
 
       const targetName = isFsVar ? prop : b.selector;
       if (bodySelectorRe.test(targetName) && !metaSelectorRe.test(targetName)) {
-        const equivPt = (resolved.px / stageH) * REF_HEIGHT_PT;
         if (equivPt < options.minBodyPt - 0.01) {
           bodyFloorHits.push(
             `${targetName} = ${resolved.px.toFixed(1)}px（基于 ${stageH}px 舞台高折合 ${equivPt.toFixed(1)}pt < 正文底线 ${options.minBodyPt}pt）`,
@@ -2196,20 +3037,25 @@ function runCssFontSizeCheck(css, htmlForInline, vars, stageH, options) {
     const resolved = resolveCssLengthPx(val, vars, rootFontPx, stageH);
     inlineHits.push(`style="font-size: ${val}"`);
     if (resolved?.isHalfPx) halfPxHits.push(`内联 style font-size: ${val}`);
-    if (resolved && resolved.px < 14 - 0.01) sub14Fails.push(`内联 style font-size: ${val} (< 14px)`);
+    if (resolved) {
+      const equivPt = (resolved.px / stageH) * REF_HEIGHT_PT;
+      if (equivPt < 10 - 0.01) {
+        microFails.push(`内联 style font-size: ${val} (折合 ${equivPt.toFixed(1)}pt < 10pt)`);
+      }
+    }
   }
 
   const uniqueHalfPx = [...new Set(halfPxHits)];
-  const uniqueSub14 = [...new Set(sub14Fails)];
+  const uniqueMicro = [...new Set(microFails)];
   const uniqueBody = [...new Set(bodyFloorHits)];
 
-  if (uniqueHalfPx.length > 0 || uniqueSub14.length > 0) {
+  if (uniqueHalfPx.length > 0 || uniqueMicro.length > 0) {
     return makeCheck(
       'font-size-floor',
       '3. %H 归一化字号底线',
       'fail',
-      `发现 < 14px 字号 ${uniqueSub14.length} 处、半像素字号 ${uniqueHalfPx.length} 处`,
-      [...uniqueSub14.slice(0, 5), ...uniqueHalfPx.slice(0, 5), ...uniqueBody.slice(0, 3)],
+      `发现折合 < 10pt 微缩字 ${uniqueMicro.length} 处、半像素字号 ${uniqueHalfPx.length} 处`,
+      [...uniqueMicro.slice(0, 5), ...uniqueHalfPx.slice(0, 5), ...uniqueBody.slice(0, 3)],
     );
   }
   if (uniqueBody.length > 0) {
@@ -2227,7 +3073,7 @@ function runCssFontSizeCheck(css, htmlForInline, vars, stageH, options) {
       'font-size-floor',
       '3. %H 归一化字号底线',
       'warn',
-      `字号尺寸均达标（>= 14px 且无半像素），但发现 ${inlineHits.length} 处内联 style="font-size:..." 建议收进 Token`,
+      `字号尺寸均达标（折合 >= 10pt 且无半像素），但发现 ${inlineHits.length} 处内联 style="font-size:..." 建议收进 Token`,
       inlineHits.slice(0, 4),
     );
   }
@@ -2235,8 +3081,29 @@ function runCssFontSizeCheck(css, htmlForInline, vars, stageH, options) {
     'font-size-floor',
     '3. %H 归一化字号底线',
     'pass',
-    `无 < 14px 字号、无半像素字面量，且符合 ${stageH}px 舞台 %H 归一化底线`,
+    `无折合 < 10pt 微缩字、无半像素字面量，且符合 ${stageH}px 舞台 %H 归一化底线`,
   );
+}
+
+function mergeSlideContrastPairs(autoPairs, explicitPairs, contrastOnly) {
+  if (contrastOnly) return explicitPairs;
+  if (explicitPairs.length === 0) return autoPairs;
+  const merged = [...autoPairs];
+  const indexByKey = new Map();
+  for (let i = 0; i < merged.length; i += 1) {
+    const key = `${merged[i].fgRef.trim().toLowerCase()}=>${merged[i].bgRef.trim().toLowerCase()}`;
+    indexByKey.set(key, i);
+  }
+  for (const exp of explicitPairs) {
+    const key = `${exp.fgRef.trim().toLowerCase()}=>${exp.bgRef.trim().toLowerCase()}`;
+    if (indexByKey.has(key)) {
+      merged[indexByKey.get(key)] = exp;
+    } else {
+      indexByKey.set(key, merged.length);
+      merged.push(exp);
+    }
+  }
+  return merged;
 }
 
 function runCssContrastCheck(css, options) {
@@ -2246,6 +3113,7 @@ function runCssContrastCheck(css, options) {
 
   const { light, dark } = themeVars(css);
   const annotations = parseAnnotations(css);
+  const contrastOnly = hasContrastOnly(css);
   const modes = [{ name: '浅色', vars: light, fallbackBg: { r: 255, g: 255, b: 255, a: 1 } }];
   if (dark) modes.push({ name: '暗色', vars: dark, fallbackBg: { r: 18, g: 17, b: 15, a: 1 } });
 
@@ -2254,15 +3122,15 @@ function runCssContrastCheck(css, options) {
   let tested = 0;
 
   for (const m of modes) {
-    const pairs = annotations.length
-      ? annotations.map((a) => ({
-          label: a.label,
-          fgRef: a.fgRef,
-          bgRef: a.bgRef,
-          min: a.min ?? textMin,
-          nonText: a.min !== null && a.min <= nonTextMin,
-        }))
-      : autoDiscoverPairs(m.vars, textMin, nonTextMin);
+    const explicitPairs = annotations.map((a) => ({
+      label: a.label,
+      fgRef: a.fgRef,
+      bgRef: a.bgRef,
+      min: a.min ?? textMin,
+      nonText: a.min !== null && a.min <= nonTextMin,
+    }));
+    const autoPairs = contrastOnly ? [] : autoDiscoverPairs(m.vars, textMin, nonTextMin);
+    const pairs = mergeSlideContrastPairs(autoPairs, explicitPairs, contrastOnly);
 
     for (const p of pairs) {
       const res = evaluatePair(p.label, p.fgRef, p.bgRef, p.min, m.vars, m.fallbackBg, Boolean(p.nonText));
@@ -2587,14 +3455,14 @@ function analyzeHtml(src, filePath, options) {
           fontInfo.simsunHits.slice(0, 6),
         ),
       );
-    } else if (fontInfo.macWithoutFallback.length > 0) {
+    } else if (fontInfo.zhongsongWarns.length > 0 || fontInfo.macWithoutFallback.length > 0) {
       checks.push(
         makeCheck(
           'cjk-font-safety',
           '2. CJK 字体安全',
           'warn',
-          `检测到 ${fontInfo.macWithoutFallback.length} 处纯 macOS 中文字体栈未提供 Windows/跨端 CJK 回退`,
-          fontInfo.macWithoutFallback.slice(0, 6),
+          `存在跨端 CJK 字体隐患（未兜底华文中宋 ${fontInfo.zhongsongWarns.length} 处，无回退 macOS 字体 ${fontInfo.macWithoutFallback.length} 处）`,
+          [...fontInfo.zhongsongWarns.slice(0, 3), ...fontInfo.macWithoutFallback.slice(0, 3)],
         ),
       );
     } else if (hasCjkText(fullVisibleText) && fontInfo.declarations.length > 0 && !fontInfo.declarations.some((d) => isCrossPlatformCjkFont(d.val) || MACOS_ONLY_CJK_FONTS.some((m) => d.val.toLowerCase().includes(m)))) {
@@ -2607,7 +3475,7 @@ function analyzeHtml(src, filePath, options) {
         ),
       );
     } else {
-      checks.push(makeCheck('cjk-font-safety', '2. CJK 字体安全', 'pass', '无 SimSun 假粗体，跨端 CJK 字体栈配置安全'));
+      checks.push(makeCheck('cjk-font-safety', '2. CJK 字体安全', 'pass', '无 SimSun/华文中宋假粗体，跨端 CJK 字体栈配置安全'));
     }
   }
 
@@ -2670,8 +3538,8 @@ function analyzeHtml(src, filePath, options) {
       } else if (counts.total > options.maxWords) {
         densityWarns.push(`第 ${sl.slideNum} 页信息偏密：${counts.total} 词/字（建议 <= ${options.maxWords}）`);
       }
-      if (sl.bulletCount > 6) {
-        densityWarns.push(`第 ${sl.slideNum} 页列表项过多：${sl.bulletCount} 条（建议 <= 6 条）`);
+      if (sl.bulletCount > 5) {
+        densityWarns.push(`第 ${sl.slideNum} 页列表项过多：${sl.bulletCount} 条（建议 <= 5 条）`);
       }
     }
 
@@ -2956,6 +3824,7 @@ function analyzeMarkdown(src, filePath, options) {
   const fontInfo = extractCssFontFamilies(css, allVars);
   {
     const fmSimsun = SIMSUN_RE.test(frontmatterText);
+    const fmZhongsong = ZHONGSONG_RE.test(frontmatterText) && !MULTI_WEIGHT_SERIF_RE.test(frontmatterText);
     const fmMacOnly = MACOS_ONLY_CJK_FONTS.some((f) => frontmatterText.toLowerCase().includes(f)) &&
       !CROSS_PLATFORM_CJK_FONTS.some((f) => frontmatterText.toLowerCase().includes(f));
 
@@ -2969,18 +3838,23 @@ function analyzeMarkdown(src, filePath, options) {
           [...(fmSimsun ? ['Frontmatter fonts 含 SimSun/宋体'] : []), ...fontInfo.simsunHits.slice(0, 5)],
         ),
       );
-    } else if (fontInfo.macWithoutFallback.length > 0 || fmMacOnly) {
+    } else if (fontInfo.zhongsongWarns.length > 0 || fmZhongsong || fontInfo.macWithoutFallback.length > 0 || fmMacOnly) {
       checks.push(
         makeCheck(
           'cjk-font-safety',
           '2. CJK 字体安全',
           'warn',
-          '检测到纯 macOS 中文字体未配置 Windows/跨端回退字体',
-          [...(fmMacOnly ? ['Frontmatter 含 macOS 专属中文字体'] : []), ...fontInfo.macWithoutFallback.slice(0, 5)],
+          '检测到单字重华文中宋或无回退的 macOS 私有中文字体',
+          [
+            ...(fmZhongsong ? ['Frontmatter 含未兜底 STZhongsong/华文中宋'] : []),
+            ...fontInfo.zhongsongWarns.slice(0, 3),
+            ...(fmMacOnly ? ['Frontmatter 含 macOS 专属中文字体'] : []),
+            ...fontInfo.macWithoutFallback.slice(0, 3),
+          ],
         ),
       );
     } else {
-      checks.push(makeCheck('cjk-font-safety', '2. CJK 字体安全', 'pass', '未发现 SimSun 或无回退的 macOS 私有中文字体'));
+      checks.push(makeCheck('cjk-font-safety', '2. CJK 字体安全', 'pass', '未发现 SimSun/华文中宋或无回退的 macOS 私有中文字体'));
     }
   }
 
@@ -3027,8 +3901,8 @@ function analyzeMarkdown(src, filePath, options) {
       } else if (counts.total > options.maxWords) {
         densityWarns.push(`第 ${sl.slideNum} 页信息偏密：${counts.total} 词/字（建议 <= ${options.maxWords}）`);
       }
-      if (sl.bulletCount > 6) {
-        densityWarns.push(`第 ${sl.slideNum} 页列表项过多：${sl.bulletCount} 条（建议 <= 6 条）`);
+      if (sl.bulletCount > 5) {
+        densityWarns.push(`第 ${sl.slideNum} 页列表项过多：${sl.bulletCount} 条（建议 <= 5 条）`);
       }
     }
     if (densityFails.length > 0) {
@@ -3139,6 +4013,7 @@ function analyzeMarkdown(src, filePath, options) {
 function parseArgs(argv) {
   const out = {
     file: null,
+    original: null,
     mode: 'projection',
     minBodyPt: 18,
     maxWords: 120,
@@ -3169,6 +4044,11 @@ function parseArgs(argv) {
       i += 1;
     } else if (a.startsWith('--max-words=')) {
       out.maxWords = Number(a.slice('--max-words='.length));
+    } else if (a === '--original') {
+      out.original = takeValue(a, i);
+      i += 1;
+    } else if (a.startsWith('--original=')) {
+      out.original = a.slice('--original='.length);
     } else if (a === '--allow-4-3') {
       out.allow43 = true;
     } else if (a === '--json') {
@@ -3192,6 +4072,9 @@ function parseArgs(argv) {
   if (!Number.isFinite(out.maxWords) || out.maxWords <= 0) {
     throw new Error(`无效 --max-words：${out.maxWords}`);
   }
+  if (out.original !== null && !String(out.original).trim()) {
+    throw new Error('参数 --original 缺少有效模板路径');
+  }
 
   return out;
 }
@@ -3200,13 +4083,14 @@ function printHelp() {
   console.log(
     [
       '用法：',
-      '  node scripts/lint-slides.mjs <deck.pptx|deck.html|deck.md> [--mode projection|screen] [--min-body-pt 18] [--max-words 120] [--allow-4-3] [--json]',
+      '  node scripts/lint-slides.mjs <deck.pptx|deck.html|deck.md> [--mode projection|screen] [--min-body-pt 18] [--max-words 120] [--allow-4-3] [--original template.pptx] [--json]',
       '',
       '参数说明：',
       '  --mode <projection|screen>  放映模式，默认 projection（投屏对比度 >=5.5:1、亮室建议 >=7.0:1，正文 <min-body-pt 报 FAIL；screen 模式对比度 >=4.5:1，正文 <min-body-pt 报 WARN）',
       '  --min-body-pt <数字>        基于 960×540pt 基准画布的 %H 归一化正文最小字号，默认 18',
       '  --max-words <数字>          单页建议字数上限（中文字 + 英文词），默认 120（超过 1.5 倍报 FAIL）',
       '  --allow-4-3                 允许 4:3 画布比例不报 FAIL',
+      '  --original <template.pptx>  基线模板比对模式：抑制模板固有字体/schema 提示，但仍严拦结构/关系损坏与新增回归',
       '  --json                      以结构化 JSON 输出报告',
       '',
       '退出码：0 = 通过（0 FAIL），1 = 存在 FAIL，2 = 参数错误或损坏输入。',
@@ -3219,7 +4103,12 @@ export async function lintSlideFile(filePath, options) {
   let result;
   if (ext === '.pptx') {
     const buf = await readFile(filePath);
-    result = analyzePptx(buf, options);
+    let baseline = null;
+    if (options.original) {
+      const origBuf = await readFile(options.original);
+      baseline = collectPptxBaseline(origBuf);
+    }
+    result = analyzePptx(buf, options, baseline);
   } else if (ext === '.html' || ext === '.htm' || ext === '.css') {
     const src = await readFile(filePath, 'utf8');
     result = analyzeHtml(src, filePath, options);
@@ -3245,6 +4134,7 @@ export async function lintSlideFile(filePath, options) {
       minBodyPt: options.minBodyPt,
       maxWords: options.maxWords,
       allow43: options.allow43,
+      original: options.original || null,
     },
     stats: result.stats,
     summary,

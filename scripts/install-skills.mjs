@@ -10,7 +10,7 @@
  *   node scripts/install-skills.mjs [--dest <dir>] [--skill <name>]... [--all] [--check] [--dry-run]
  */
 
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -366,6 +366,44 @@ async function fileExists(p) {
   }
 }
 
+async function listRelFiles(dir, baseDir = dir) {
+  const results = [];
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return results;
+  }
+  for (const ent of entries) {
+    const abs = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      results.push(...(await listRelFiles(abs, baseDir)));
+    } else if (ent.isFile() || ent.isSymbolicLink()) {
+      results.push(path.relative(baseDir, abs).split(path.sep).join('/'));
+    }
+  }
+  return results;
+}
+
+async function pruneEmptyDirs(dir, rootDir) {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const ent of entries) {
+    if (ent.isDirectory()) {
+      await pruneEmptyDirs(path.join(dir, ent.name), rootDir);
+    }
+  }
+  if (path.resolve(dir) === path.resolve(rootDir)) return;
+  const remaining = await readdir(dir);
+  if (remaining.length === 0) {
+    await rmdir(dir);
+  }
+}
+
 export async function syncSkill(repoRoot, destRoot, skillName, skillSpec, options = {}) {
   const { check = false, dryRun = false } = options;
   const { files, legacyRemove } = await buildSkillBundle(repoRoot, skillName, skillSpec);
@@ -374,6 +412,7 @@ export async function syncSkill(repoRoot, destRoot, skillName, skillSpec, option
   const diffs = [];
   const written = [];
   const removed = [];
+  const handledRemoval = new Set();
 
   for (const [bundleRel, expectedBuf] of files.entries()) {
     const targetPath = assertInsideDir(skillDir, bundleRel);
@@ -398,12 +437,29 @@ export async function syncSkill(repoRoot, destRoot, skillName, skillSpec, option
   for (const legacyRel of legacyRemove) {
     const targetPath = assertInsideDir(skillDir, legacyRel);
     if (await fileExists(targetPath)) {
+      handledRemoval.add(legacyRel);
       diffs.push(`旧残留文件待清理: ${legacyRel}`);
       if (!check && !dryRun) {
         await rm(targetPath, { force: true });
         removed.push(legacyRel);
       }
     }
+  }
+
+  // 扫描目标目录中的多余/已移除孤儿文件（排除 manifest 清单内文件与 .skill-manifest.json）
+  const existingRelFiles = await listRelFiles(skillDir);
+  for (const rel of existingRelFiles.sort()) {
+    if (rel === '.skill-manifest.json' || files.has(rel) || handledRemoval.has(rel)) continue;
+    const targetPath = assertInsideDir(skillDir, rel);
+    diffs.push(`多余/已移除孤儿文件: ${rel}`);
+    if (!check && !dryRun) {
+      await rm(targetPath, { force: true });
+      removed.push(rel);
+    }
+  }
+
+  if (!check && !dryRun && removed.length > 0) {
+    await pruneEmptyDirs(skillDir, skillDir);
   }
 
   return {
@@ -424,12 +480,29 @@ function parseArgs(argv) {
     dryRun: false,
     help: false,
   };
+  const takeValue = (flag, idx) => {
+    const val = argv[idx + 1];
+    if (!val || val.startsWith('-')) {
+      throw new Error(`参数 ${flag} 缺少有效取值`);
+    }
+    return val;
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dest') {
-      out.dest = path.resolve(argv[++i]);
+      out.dest = path.resolve(takeValue(a, i));
+      i += 1;
+    } else if (a.startsWith('--dest=')) {
+      const val = a.slice('--dest='.length).trim();
+      if (!val) throw new Error('参数 --dest 缺少有效取值');
+      out.dest = path.resolve(val);
     } else if (a === '--skill') {
-      out.skills.push(argv[++i]);
+      out.skills.push(takeValue(a, i));
+      i += 1;
+    } else if (a.startsWith('--skill=')) {
+      const val = a.slice('--skill='.length).trim();
+      if (!val) throw new Error('参数 --skill 缺少有效取值');
+      out.skills.push(val);
     } else if (a === '--all') {
       // default behavior
     } else if (a === '--check') {
@@ -510,7 +583,12 @@ async function main() {
   process.exit(0);
 }
 
-const isMain = process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+let isMain = false;
+try {
+  isMain = Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+} catch {
+  isMain = false;
+}
 if (isMain) {
   main().catch((err) => {
     console.error(`执行失败：${err.message}`);

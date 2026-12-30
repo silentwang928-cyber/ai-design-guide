@@ -2,17 +2,21 @@
 /**
  * check-links.mjs — 仓库链接完整性、DAG 域隔离、ASCII 文件名与本地 Skill 漂移校验器（零依赖，Node 18+）
  *
- * 校验 5 项硬规则：
+ * 校验 8 项硬规则：
  *   1. 仓库内全部 .md 文件的相对链接均指向真实存在的文件（跳过围栏/行内代码块）；
  *   2. FOUNDATION.md 作为纯叶节点，严禁向下链接到 domains/ 或 skills/；
  *   3. 媒介域隔离：domains/<A>/ 严禁跨链到 domains/<B>/，且每个 Skill 在 manifest 下可无错打包；
  *   4. 纯 ASCII 文件名纪律：根目录与 domains/、skills/、scripts/ 不出现非 ASCII 文件名；
- *   5. （可选 --installed [dir]）校验本地已安装 Skill 目录无断链、无旧残留文件且 SHA-256 零漂移。
+ *   5. 脚本语法校验：全部 scripts/*.mjs 必须通过 node --check；
+ *   6. 隐私与交付物护栏：禁止仓库内出现二进制交付物（.pptx/.ppt/.pdf/.docx/.png/.jpg/.webp）与泄露的本机用户绝对路径；
+ *   7. 孤儿规范检测：domains/{ui,slides}/ 下所有 .md 必须被 skills/manifest.json 收录；
+ *   8. （可选 --installed [dir]）校验本地已安装 Skill 目录无断链、无多余孤儿文件且 SHA-256 零漂移。
  *
  * 用法：
  *   node scripts/check-links.mjs [--skill <name>]... [--installed [dir]]
  */
 
+import { execFileSync } from 'node:child_process';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -29,6 +33,8 @@ import {
 } from './install-skills.mjs';
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'scratch', 'tmp', 'temp', 'local', 'output', 'dist', 'build']);
+const FORBIDDEN_DELIVERABLE_EXT_RE = /\.(?:pptx|ppt|pdf|docx|png|jpe?g|webp)$/i;
+const LEAKED_LOCAL_PATH_RE = new RegExp('(?:[A-Za-z]:[\\\\/]' + 'Users[\\\\/]|(?<![A-Za-z0-9_.:-])/' + 'Users/)');
 
 async function walkFiles(dir, baseDir = dir) {
   const results = [];
@@ -60,17 +66,36 @@ function parseArgs(argv) {
     skills: [],
     checkInstalled: false,
     installedDir: DEFAULT_SKILLS_DEST,
+    explicitInstalledDir: false,
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--installed') {
       out.checkInstalled = true;
-      if (argv[i + 1] && !argv[i + 1].startsWith('-')) {
-        out.installedDir = path.resolve(argv[++i]);
+      if (i + 1 < argv.length && !argv[i + 1].startsWith('-')) {
+        const nextVal = argv[++i];
+        if (!nextVal.trim()) throw new Error('参数 --installed 路径不能为空');
+        out.installedDir = path.resolve(nextVal);
+        out.explicitInstalledDir = true;
       }
+    } else if (a.startsWith('--installed=')) {
+      const val = a.slice('--installed='.length).trim();
+      if (!val) throw new Error('参数 --installed 缺少有效路径');
+      out.checkInstalled = true;
+      out.installedDir = path.resolve(val);
+      out.explicitInstalledDir = true;
     } else if (a === '--skill') {
-      out.skills.push(argv[++i]);
+      const val = argv[i + 1];
+      if (!val || val.startsWith('-')) {
+        throw new Error('参数 --skill 缺少有效取值');
+      }
+      out.skills.push(val);
+      i += 1;
+    } else if (a.startsWith('--skill=')) {
+      const val = a.slice('--skill='.length).trim();
+      if (!val) throw new Error('参数 --skill 缺少有效取值');
+      out.skills.push(val);
     } else if (a === '-h' || a === '--help') {
       out.help = true;
     } else {
@@ -172,7 +197,7 @@ async function main() {
     passes.push(`仓库 Markdown 链接、FOUNDATION 叶节点与域隔离全部通过（共校验 ${repoLinkCount} 条相对链接）`);
   }
 
-  // 3. Manifest 完整性 + 内存中打包链接重写测试
+  // 3. Manifest 完整性 + 内存中打包链接重写测试 + 未收录孤儿规范检测
   const manifest = await loadManifest(REPO_ROOT);
   const allSkills = Object.keys(manifest.skills);
   const selectedSkills = args.skills.length > 0 ? args.skills : allSkills;
@@ -190,8 +215,70 @@ async function main() {
     }
   }
 
-  // 4. 可选：校验本地已安装 Skill 目录（断链 + 哈希零漂移）
+  const bundledSources = new Set();
+  for (const spec of Object.values(manifest.skills)) {
+    for (const src of Object.keys(spec.files || {})) {
+      bundledSources.add(src);
+    }
+  }
+  const domainDocs = repoFiles.filter((f) => /^domains\/(?:ui|slides)\/.*\.md$/i.test(f.rel));
+  const orphanDocs = domainDocs.filter((f) => !bundledSources.has(f.rel));
+  if (orphanDocs.length > 0) {
+    for (const f of orphanDocs) {
+      fails.push(`[孤儿文档] ${f.rel} 未收录进 skills/manifest.json，请补充打包映射或清理`);
+    }
+  } else {
+    passes.push(`domains/{ui,slides}/ 规范文档全量收录进 manifest（共 ${domainDocs.length} 份）`);
+  }
+
+  // 4. scripts/*.mjs 语法校验（node --check）
+  const scriptFiles = repoFiles.filter((f) => /^scripts\/[^/]+\.mjs$/i.test(f.rel));
+  const syntaxFailStart = fails.length;
+  for (const f of scriptFiles) {
+    try {
+      execFileSync(process.execPath, ['--check', f.abs], { encoding: 'utf8', stdio: 'pipe' });
+    } catch (err) {
+      const detail = (err.stderr || err.message || '').toString().trim().split('\n')[0];
+      fails.push(`[语法校验] ${f.rel} 未通过 node --check：${detail}`);
+    }
+  }
+  if (fails.length === syntaxFailStart) {
+    passes.push(`脚本语法校验全部通过（${scriptFiles.length} 个 scripts/*.mjs 通过 node --check）`);
+  }
+
+  // 5. 自动隐私与交付物护栏（拦截二进制交付物 + 泄露的本机用户绝对路径）
+  const privacyFailStart = fails.length;
+  for (const f of repoFiles) {
+    if (FORBIDDEN_DELIVERABLE_EXT_RE.test(f.rel)) {
+      fails.push(`[交付物护栏] 仓库禁止存放二进制交付物或截图：${f.rel}`);
+      continue;
+    }
+    if (f.rel === 'scripts/check-links.mjs') continue;
+    const text = await readFile(f.abs, 'utf8');
+    const lines = text.split(/\r?\n/);
+    for (let li = 0; li < lines.length; li += 1) {
+      if (LEAKED_LOCAL_PATH_RE.test(lines[li])) {
+        fails.push(`[隐私护栏] ${f.rel}:${li + 1} 检测到本机用户绝对路径泄露`);
+        break;
+      }
+    }
+  }
+  if (fails.length === privacyFailStart) {
+    passes.push(`隐私与交付物护栏通过（0 禁止二进制文件，0 本机用户路径泄露）`);
+  }
+
+  // 6. 可选：校验本地已安装 Skill 目录（断链 + 孤儿文件 + 哈希零漂移）
   if (args.checkInstalled) {
+    let instStat;
+    try {
+      instStat = await stat(args.installedDir);
+    } catch {
+      throw new Error(`--installed 指定目录不存在：${args.installedDir}`);
+    }
+    if (!instStat.isDirectory()) {
+      throw new Error(`--installed 指定路径不是目录：${args.installedDir}`);
+    }
+
     for (const name of selectedSkills) {
       if (!manifest.skills[name]) continue;
       const skillDir = path.join(args.installedDir, name);
@@ -202,7 +289,7 @@ async function main() {
             fails.push(`[installed:${name}] ${d}`);
           }
         } else {
-          passes.push(`本地已安装 Skill "${name}" SHA-256 零漂移（${skillDir}）`);
+          passes.push(`本地已安装 Skill "${name}" SHA-256 零漂移且无孤儿残留（${skillDir}）`);
         }
 
         const installedFiles = await walkFiles(skillDir);
@@ -226,7 +313,12 @@ async function main() {
   process.exit(fails.length > 0 ? 1 : 0);
 }
 
-const isMain = process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+let isMain = false;
+try {
+  isMain = Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+} catch {
+  isMain = false;
+}
 if (isMain) {
   main().catch((err) => {
     console.error(`校验运行失败：${err.message}`);

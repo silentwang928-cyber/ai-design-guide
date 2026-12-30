@@ -3,7 +3,7 @@
  * contrast.mjs — 团队通用 WCAG 2.x 双层对比度离线验收脚本（零依赖，Node 18+）
  *
  * 用法：
- *   node scripts/contrast.mjs <file.html|file.css> [--preset projection|slide-projector|screen] [--min 4.5] [--non-text-min 3.0]
+ *   node scripts/contrast.mjs <file.html|file.css> [--preset projection|slide-projector|screen] [--min 4.5] [--non-text-min 3.0] [--strict-borders]
  *   node scripts/contrast.mjs --fg "#524B42" --bg "#FDFCF8" [--preset projection|screen] [--min 4.5]
  *   node scripts/contrast.mjs --non-text --fg "#8C7F6B" --bg "#FDFCF8"
  *   node scripts/contrast.mjs --config pairs.json [--preset projection|screen]
@@ -14,11 +14,16 @@
  *   screen                        屏显/阅读默认门禁：文字 >= 4.5:1，非文字 >= 3.0:1
  *   （显式传入 --min / --non-text-min 时优先采用显式值）
  *
- * 支持在 CSS 注释中显式声明自定义检查对：
+ * 分级边框门禁（默认开启，可用 --strict-borders 收紧）：
+ *   --border-strong / --input-border / --accent-indicator / --focus-ring 低于非文字底线（3.0:1）一律硬失败 [失败]；
+ *   已落底次级控件静息边框 --border-control 在 1.4:1–3.0:1 区间输出非阻塞 [建议]（< 1.4:1 或加 --strict-borders 时硬失败）。
+ *
+ * 支持在 CSS 注释中显式声明自定义检查对（默认与自动发现合并去重；如需仅测显式清单可加 /* @contrast-only *\/）：
  *   /* @contrast --ink / --surface *\/
  *   /* @contrast --border-control / --surface 3.0 *\/
+ *   /* @contrast-only *\/
  *
- * 若未写 @contrast 注释，脚本会自动识别团队常用语义变量（--ink/--surface/--accent/--border-strong 等）
+ * 若未写 @contrast-only，脚本会自动识别团队常用语义变量（--ink/--surface/--accent/--accent-indicator/--border-strong 等）
  * 及 Apple HIG 变量，并分别校验浅色与暗色两套主题。
  *
  * 任何一项未达标时退出码为 1，可直接接入 CI 或本地提交前验收。
@@ -66,10 +71,17 @@ export const CONTRAST_PRESETS = {
 
 export function parseColor(input) {
   const s = String(input).trim().toLowerCase();
+  if (s === 'white') return { r: 255, g: 255, b: 255, a: 1 };
+  if (s === 'black') return { r: 0, g: 0, b: 0, a: 1 };
   let m = s.match(/^#([0-9a-f]{3})$/);
   if (m) {
     const [r, g, b] = [...m[1]].map((c) => parseInt(c + c, 16));
     return { r, g, b, a: 1 };
+  }
+  m = s.match(/^#([0-9a-f]{4})$/);
+  if (m) {
+    const [r, g, b, aHex] = [...m[1]].map((c) => parseInt(c + c, 16));
+    return { r, g, b, a: aHex / 255 };
   }
   m = s.match(/^#([0-9a-f]{6})$/);
   if (m) {
@@ -111,7 +123,7 @@ export function composite(fg, bg = { r: 255, g: 255, b: 255, a: 1 }) {
 
 function channel(c) {
   const v = c / 255;
-  return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
 }
 
 export function luminance(c) {
@@ -141,11 +153,33 @@ export function extractCss(source, filePath = '') {
 }
 
 export function readBlocks(css) {
-  const text = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const stack = [];
   const out = [];
   let buf = '';
-  for (const ch of text) {
+  let inQuote = '';
+  for (let idx = 0; idx < css.length; idx += 1) {
+    const ch = css[idx];
+    if (inQuote) {
+      buf += ch;
+      if (ch === '\\' && idx + 1 < css.length) {
+        idx += 1;
+        buf += css[idx];
+      } else if (ch === inQuote) {
+        inQuote = '';
+      }
+      continue;
+    }
+    if (ch === '/' && css[idx + 1] === '*') {
+      const end = css.indexOf('*/', idx + 2);
+      if (end === -1) break;
+      idx = end + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      buf += ch;
+      continue;
+    }
     if (ch === '{') {
       stack.push({ prelude: buf.trim(), decls: [] });
       buf = '';
@@ -175,22 +209,127 @@ export function readBlocks(css) {
   return out;
 }
 
+function splitSelectorList(selector) {
+  const list = [];
+  let cur = '';
+  let pDepth = 0;
+  let bDepth = 0;
+  let q = '';
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i];
+    if (q) {
+      cur += ch;
+      if (ch === '\\' && i + 1 < selector.length) {
+        i += 1;
+        cur += selector[i];
+      } else if (ch === q) {
+        q = '';
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      q = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '(') pDepth += 1;
+    else if (ch === ')' && pDepth > 0) pDepth -= 1;
+    else if (ch === '[') bDepth += 1;
+    else if (ch === ']' && bDepth > 0) bDepth -= 1;
+    if (ch === ',' && pDepth === 0 && bDepth === 0) {
+      if (cur.trim()) list.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) list.push(cur.trim());
+  return list;
+}
+
+function stripBracketsAndParens(sel) {
+  let out = '';
+  let pDepth = 0;
+  let bDepth = 0;
+  let q = '';
+  for (let i = 0; i < sel.length; i += 1) {
+    const ch = sel[i];
+    if (q) {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === q) q = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      q = ch;
+      continue;
+    }
+    if (ch === '(') {
+      pDepth += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (pDepth > 0) pDepth -= 1;
+      continue;
+    }
+    if (ch === '[') {
+      bDepth += 1;
+      continue;
+    }
+    if (ch === ']') {
+      if (bDepth > 0) bDepth -= 1;
+      continue;
+    }
+    if (pDepth === 0 && bDepth === 0) out += ch;
+  }
+  return out;
+}
+
+function isPlainRootSelector(sel) {
+  const trimmed = sel.trim();
+  if (!trimmed) return false;
+  if (/[\s>+~]/.test(stripBracketsAndParens(trimmed))) return false;
+  return /^(?::root|html)(?:\.light|\[data-theme=["']?light["']?\]|:not\(\[data-theme=["']?dark["']?\]\))?$/i.test(trimmed);
+}
+
+function isManualDarkSelector(sel) {
+  const trimmed = sel.trim();
+  if (!trimmed) return false;
+  if (/[\s>+~]/.test(stripBracketsAndParens(trimmed))) return false;
+  if (/^(?:(?::root|html|body)?(?:\[data-theme=["']?dark["']?\]|\.dark))$/i.test(trimmed)) return true;
+  if (/^(?::root|html|body)(?:\[data-theme=["']?dark["']?\]|\[data-color-scheme=["']?dark["']?\]|\.dark(?![\w-]))+$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^(?::root|html|body):has\(/i.test(trimmed) && /(?:data-theme|content|value|color-scheme)=["']?dark["']?|\.dark(?![\w-])|\bdark\b/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+function isMediaDarkRootSelector(sel) {
+  const trimmed = sel.trim();
+  if (!trimmed) return false;
+  if (/[\s>+~]/.test(stripBracketsAndParens(trimmed))) return false;
+  if (/^[^:]*\[data-theme=["']?light["']?\]/i.test(trimmed)) return false;
+  return /^(?::root|html)(?::not\([^)]*\)|\[[^\]]*\]|\.[a-z0-9_-]+)*$/i.test(trimmed);
+}
+
 export function themeVars(css) {
   const light = {};
   const dark = {};
   for (const b of readBlocks(css)) {
-    const sel = b.selector;
-    const isPlainRoot = b.context.length === 0 && (sel === ':root' || sel === 'html');
+    const selectors = splitSelectorList(b.selector);
+    const isPlainRoot = b.context.length === 0 && selectors.some((s) => isPlainRootSelector(s));
     if (isPlainRoot) {
       for (const [k, v] of Object.entries(b.decls)) {
         if (k.startsWith('--')) light[k] = v;
       }
     }
-    const inDarkMedia = b.context.some((c) => /prefers-color-scheme:\s*dark/i.test(c));
-    const isManualDark =
-      b.context.length === 0 &&
-      (/\[data-theme=["']?dark["']?\]|\[content=["']?dark["']?\]|\.dark\b/i.test(sel));
-    const isMediaDarkRoot = inDarkMedia && /:root|html/i.test(sel);
+    const inDarkMedia = b.context.some((c) => /prefers-color-scheme\s*:\s*dark/i.test(c));
+    const isManualDark = b.context.length === 0 && selectors.some((s) => isManualDarkSelector(s));
+    const isMediaDarkRoot = inDarkMedia && selectors.some((s) => isMediaDarkRootSelector(s));
     if (isManualDark || isMediaDarkRoot) {
       for (const [k, v] of Object.entries(b.decls)) {
         if (k.startsWith('--')) dark[k] = v;
@@ -203,17 +342,46 @@ export function themeVars(css) {
 
 export function resolveColor(tokenOrHex, vars, depth = 0) {
   if (!tokenOrHex || depth > 8) return null;
-  let val = tokenOrHex.trim();
+  const val = String(tokenOrHex).trim().replace(/\s*!important\s*$/i, '').trim();
+  if (!val) return null;
   if (val.startsWith('--')) {
     if (!vars[val]) return null;
     return resolveColor(vars[val], vars, depth + 1);
   }
-  const varMatch = val.match(/^var\(\s*(--[\w-]+)\s*(?:,\s*([^)]+))?\)$/);
-  if (varMatch) {
-    const inner = vars[varMatch[1]] ?? varMatch[2];
-    return inner ? resolveColor(inner, vars, depth + 1) : null;
+  if (/^var\(/i.test(val) && val.endsWith(')')) {
+    let paren = 0;
+    let closesAtEnd = false;
+    let commaIdx = -1;
+    for (let i = 3; i < val.length; i += 1) {
+      const ch = val[i];
+      if (ch === '(') paren += 1;
+      else if (ch === ')') {
+        paren -= 1;
+        if (paren === 0) {
+          closesAtEnd = i === val.length - 1;
+          break;
+        }
+      } else if (ch === ',' && paren === 1 && commaIdx === -1) {
+        commaIdx = i;
+      }
+    }
+    if (closesAtEnd) {
+      const varName = (commaIdx === -1 ? val.slice(4, -1) : val.slice(4, commaIdx)).trim();
+      const fallback = commaIdx === -1 ? null : val.slice(commaIdx + 1, -1).trim();
+      if (/^--[\w-]+$/.test(varName)) {
+        if (vars[varName]) {
+          const resolved = resolveColor(vars[varName], vars, depth + 1);
+          if (resolved) return resolved;
+        }
+        return fallback ? resolveColor(fallback, vars, depth + 1) : null;
+      }
+    }
   }
   return parseColor(val);
+}
+
+export function hasContrastOnly(css) {
+  return /\/\*\s*@contrast-only\b[\s\S]*?\*\//i.test(css);
 }
 
 // 从 CSS 注释 /* @contrast --fg / --bg [min] [说明] */ 提取显式配对
@@ -230,12 +398,12 @@ export function parseAnnotations(css) {
   return list;
 }
 
-// 自动推断常见团队语义色对 + 控件边框非文字对 + 兼容 Apple 变量
+// 自动推断常见团队语义色对 + 控件边框/指示器非文字对 + 兼容 Apple 变量
 export function autoDiscoverPairs(vars, textMin, nonTextMin) {
   const pairs = [];
-  const add = (label, fgRef, bgRef, min, nonText = false) => {
+  const add = (label, fgRef, bgRef, min, nonText = false, extra = {}) => {
     if (resolveColor(fgRef, vars) && resolveColor(bgRef, vars)) {
-      pairs.push({ label, fgRef, bgRef, min, nonText });
+      pairs.push({ label, fgRef, bgRef, min, nonText, ...extra });
     }
   };
 
@@ -271,12 +439,22 @@ export function autoDiscoverPairs(vars, textMin, nonTextMin) {
   add('强调前景色 --slide-accent-ink / --slide-surface', '--slide-accent-ink', '--slide-surface', textMin, false);
   add('强调前景色 --slide-accent-ink / --slide-canvas', '--slide-accent-ink', '--slide-canvas', textMin, false);
   add('高亮标注 --mark-ink / --mark-bg', '--mark-ink', '--mark-bg', textMin, false);
+  if (vars['--code-bg']) {
+    if (vars['--code-ink']) {
+      add('代码文字 --code-ink / --code-bg', '--code-ink', '--code-bg', textMin, false);
+    } else if (vars['--ink']) {
+      add('代码文字 --ink / --code-bg', '--ink', '--code-bg', textMin, false);
+    }
+  }
   add('成功态 --ok-ink / --ok-soft', '--ok-ink', '--ok-soft', textMin, false);
+  add('成功态 --success-ink / --success-soft', '--success-ink', '--success-soft', textMin, false);
   add('警示态 --warn-ink / --warn-soft', '--warn-ink', '--warn-soft', textMin, false);
+  add('警示态 --warning-ink / --warning-soft', '--warning-ink', '--warning-soft', textMin, false);
   add('错误态 --danger-ink / --danger-soft', '--danger-ink', '--danger-soft', textMin, false);
+  add('错误态 --error-ink / --error-soft', '--error-ink', '--error-soft', textMin, false);
   add('浮层提示 --tooltip-fg / --tooltip-bg', '--tooltip-fg', '--tooltip-bg', textMin, false);
 
-  // 非文字 UI 控件边界 / 演示图形框线（WCAG 1.4.11 >= 3:1）
+  // 非文字 UI 控件边界 / 指示器 / 焦点环 / 演示图形框线（WCAG 1.4.11 >= 3:1）
   const ctrlBorders = [
     '--border-control',
     '--border-strong',
@@ -284,10 +462,31 @@ export function autoDiscoverPairs(vars, textMin, nonTextMin) {
     '--slide-border',
     '--slide-border-strong',
   ].filter((k) => vars[k]);
-  const ctrlSurfaces = ['--surface', '--bg', '--rail-bg', '--slide-surface', '--slide-canvas', '--slide-bg'].filter((k) => vars[k]);
+  const ctrlSurfaces = [
+    '--surface',
+    '--bg',
+    '--canvas',
+    '--card',
+    '--rail-bg',
+    '--surface-soft',
+    '--slide-surface',
+    '--slide-canvas',
+    '--slide-bg',
+  ].filter((k) => vars[k]);
   for (const b of ctrlBorders) {
+    const extra = b === '--border-control' ? { softBorder: true, softMin: 1.4 } : {};
     for (const bg of ctrlSurfaces) {
-      add(`控件边框(非文字) ${b} / ${bg}`, b, bg, nonTextMin, true);
+      add(`控件边框(非文字) ${b} / ${bg}`, b, bg, nonTextMin, true, extra);
+    }
+  }
+
+  const indicators = [
+    { key: '--accent-indicator', desc: '强调指示器(非文字)' },
+    { key: '--focus-ring', desc: '焦点环(非文字)' },
+  ].filter((item) => vars[item.key]);
+  for (const ind of indicators) {
+    for (const bg of ctrlSurfaces) {
+      add(`${ind.desc} ${ind.key} / ${bg}`, ind.key, bg, nonTextMin, true);
     }
   }
 
@@ -304,18 +503,39 @@ export function autoDiscoverPairs(vars, textMin, nonTextMin) {
   return pairs;
 }
 
-export function evaluatePair(label, fgRef, bgRef, min, vars, canvasFallback, nonText = false) {
+function resolveEffectiveCanvas(vars, bgRef, canvasFallback) {
+  if (vars && typeof vars === 'object') {
+    const candidates = ['--canvas', '--bg', '--surface', '--slide-canvas', '--slide-bg', '--slide-surface'];
+    for (const key of candidates) {
+      if (key === bgRef || !vars[key]) continue;
+      const c = resolveColor(vars[key], vars);
+      if (c && c.a >= 1) return c;
+    }
+    for (const key of candidates) {
+      if (key === bgRef || !vars[key]) continue;
+      const c = resolveColor(vars[key], vars);
+      if (c) return composite(c, canvasFallback);
+    }
+  }
+  return canvasFallback;
+}
+
+export function evaluatePair(label, fgRef, bgRef, min, vars, canvasFallback, nonText = false, options = {}) {
   const bgRaw = resolveColor(bgRef, vars);
   const fgRaw = resolveColor(fgRef, vars);
   if (!bgRaw || !fgRaw) {
-    return { ok: false, missing: true, label, fgRef, bgRef, min, nonText };
+    return { ok: false, missing: true, label, fgRef, bgRef, min, nonText, softAdvisory: false };
   }
-  const bg = bgRaw.a < 1 ? composite(bgRaw, canvasFallback) : bgRaw;
+  const effectiveCanvas = resolveEffectiveCanvas(vars, bgRef, canvasFallback);
+  const bg = bgRaw.a < 1 ? composite(bgRaw, effectiveCanvas) : bgRaw;
   const fg = fgRaw.a < 1 ? composite(fgRaw, bg) : fgRaw;
   const ratio = contrastRatio(fg, bg);
+  const ok = ratio >= min;
+  const softMin = options.softMin ?? 1.4;
+  const softAdvisory = Boolean(!ok && options.softBorder && !options.strictBorders && ratio >= softMin);
   const fgDisplay = fgRef.startsWith('--') ? `${fgRef}(${vars[fgRef]})` : fgRef;
   const bgDisplay = bgRef.startsWith('--') ? `${bgRef}(${vars[bgRef]})` : bgRef;
-  return { ok: ratio >= min, ratio, min, label, fgDisplay, bgDisplay, nonText };
+  return { ok, ratio, min, label, fgDisplay, bgDisplay, nonText, softAdvisory, softMin };
 }
 
 function isProjectionAdvisory(res, advisoryTextTarget) {
@@ -335,6 +555,12 @@ function printResult(res, advisoryTextTarget = null) {
     console.log(`  [缺失] ${res.label}（找不到有效颜色：${res.fgRef} / ${res.bgRef}）`);
     return;
   }
+  if (res.softAdvisory) {
+    console.log(
+      `  [建议] ${res.ratio.toFixed(2).padStart(5)}:1  (静息 >= ${(res.softMin ?? 1.4).toFixed(1)}:1，严格 >= ${res.min.toFixed(1)}:1)  ${res.label}  [${res.fgDisplay} on ${res.bgDisplay}]  （如需硬拦截请加 --strict-borders）`,
+    );
+    return;
+  }
   const tag = res.ok ? '通过' : '失败';
   console.log(
     `  [${tag}] ${res.ratio.toFixed(2).padStart(5)}:1  (要求 >= ${res.min.toFixed(1)}:1)  ${res.label}  [${res.fgDisplay} on ${res.bgDisplay}]`,
@@ -346,6 +572,27 @@ function printResult(res, advisoryTextTarget = null) {
   }
 }
 
+function mergePairs(autoPairs, explicitPairs, contrastOnly) {
+  if (contrastOnly) return explicitPairs;
+  if (explicitPairs.length === 0) return autoPairs;
+  const merged = [...autoPairs];
+  const indexByKey = new Map();
+  for (let i = 0; i < merged.length; i += 1) {
+    const key = `${merged[i].fgRef.trim().toLowerCase()}=>${merged[i].bgRef.trim().toLowerCase()}`;
+    indexByKey.set(key, i);
+  }
+  for (const exp of explicitPairs) {
+    const key = `${exp.fgRef.trim().toLowerCase()}=>${exp.bgRef.trim().toLowerCase()}`;
+    if (indexByKey.has(key)) {
+      merged[indexByKey.get(key)] = exp;
+    } else {
+      indexByKey.set(key, merged.length);
+      merged.push(exp);
+    }
+  }
+  return merged;
+}
+
 // ---------- CLI ----------
 
 function parseArgs(argv) {
@@ -353,6 +600,7 @@ function parseArgs(argv) {
     min: 4.5,
     nonTextMin: 3.0,
     nonText: false,
+    strictBorders: false,
     preset: null,
     advisoryTextTarget: null,
   };
@@ -382,6 +630,8 @@ function parseArgs(argv) {
       i += 1;
     } else if (a === '--non-text') {
       out.nonText = true;
+    } else if (a === '--strict-borders') {
+      out.strictBorders = true;
     } else if (a === '--config') {
       out.config = takeValue(a, i);
       i += 1;
@@ -427,16 +677,20 @@ async function main() {
     console.log(
       [
         '用法：',
-        '  node scripts/contrast.mjs <file.html|file.css> [--preset projection|slide-projector|screen] [--min 4.5] [--non-text-min 3.0]',
+        '  node scripts/contrast.mjs <file.html|file.css> [--preset projection|slide-projector|screen] [--min 4.5] [--non-text-min 3.0] [--strict-borders]',
         '  node scripts/contrast.mjs --fg "#524B42" --bg "#FDFCF8" [--preset projection|screen] [--min 4.5]',
         '  node scripts/contrast.mjs --non-text --fg "#8C7F6B" --bg "#FDFCF8"',
         '  node scripts/contrast.mjs --config pairs.json [--preset projection|screen]',
+        '',
+        '选项：',
+        '  --strict-borders  将静息次级边框 --border-control 按 >= 3.0:1 硬拦截（默认 1.4:1–3.0:1 输出 [建议]）',
       ].join('\n'),
     );
     process.exit(args.help ? 0 : 2);
   }
 
   let failed = 0;
+  let advised = 0;
   let total = 0;
 
   if (args.fg && args.bg) {
@@ -483,20 +737,22 @@ async function main() {
     const css = extractCss(src, args.file);
     const { light, dark } = themeVars(css);
     const annotations = parseAnnotations(css);
+    const contrastOnly = hasContrastOnly(css);
 
     const modes = [{ name: '浅色模式 (light)', vars: light, fallbackBg: { r: 255, g: 255, b: 255, a: 1 } }];
     if (dark) modes.push({ name: '暗色模式 (dark)', vars: dark, fallbackBg: { r: 18, g: 17, b: 15, a: 1 } });
 
     for (const m of modes) {
-      const pairs = annotations.length
-        ? annotations.map((a) => ({
-            label: a.label,
-            fgRef: a.fgRef,
-            bgRef: a.bgRef,
-            min: a.min ?? args.min,
-            nonText: a.min !== null && a.min <= args.nonTextMin,
-          }))
-        : autoDiscoverPairs(m.vars, args.min, args.nonTextMin);
+      const explicitPairs = annotations.map((a) => ({
+        label: a.label,
+        fgRef: a.fgRef,
+        bgRef: a.bgRef,
+        min: a.min ?? args.min,
+        nonText: a.min !== null && a.min <= args.nonTextMin,
+        softBorder: false,
+      }));
+      const autoPairs = contrastOnly ? [] : autoDiscoverPairs(m.vars, args.min, args.nonTextMin);
+      const pairs = mergePairs(autoPairs, explicitPairs, contrastOnly);
 
       if (pairs.length === 0) {
         console.log(`\n${m.name}：未自动发现标准语义变量，请在 CSS 中添加 /* @contrast --fg / --bg */ 或使用 --fg/--bg 参数。`);
@@ -504,15 +760,25 @@ async function main() {
       }
       console.log(`\n${m.name}（共 ${pairs.length} 组）`);
       for (const p of pairs) {
-        const res = evaluatePair(p.label, p.fgRef, p.bgRef, p.min, m.vars, m.fallbackBg, Boolean(p.nonText));
+        const res = evaluatePair(p.label, p.fgRef, p.bgRef, p.min, m.vars, m.fallbackBg, Boolean(p.nonText), {
+          softBorder: Boolean(p.softBorder),
+          softMin: p.softMin,
+          strictBorders: args.strictBorders,
+        });
         printResult(res, args.advisoryTextTarget);
         total += 1;
-        if (!res.ok) failed += 1;
+        if (res.softAdvisory) advised += 1;
+        else if (!res.ok) failed += 1;
       }
     }
   }
 
-  console.log(`\n汇总：共测 ${total} 组，通过 ${total - failed} 组，失败 ${failed} 组。`);
+  const passed = total - failed - advised;
+  if (advised > 0) {
+    console.log(`\n汇总：共测 ${total} 组，通过 ${passed} 组，建议 ${advised} 组，失败 ${failed} 组。`);
+  } else {
+    console.log(`\n汇总：共测 ${total} 组，通过 ${passed} 组，失败 ${failed} 组。`);
+  }
   process.exit(failed > 0 ? 1 : 0);
 }
 
