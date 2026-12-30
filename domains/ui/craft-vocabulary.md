@@ -38,6 +38,7 @@
 | **高频刹车** | Frequency Brake / Rapid-Click Bypass | 相邻操作间隔 `< 260ms` 时跳过过渡直接瞬达，避免动画排队卡手 | 键盘连按翻页、`⌘K` 搜索、连点列表 | 不要让用户在快速浏览时被迫等动画播完 |
 | **流体滑动指示器** | Sliding Segmented Thumb | 绝对定位底层滑块随当前激活项的 `offsetLeft`/`offsetWidth` 平滑 `transform` 移位 | 分段控件、侧栏当前项书签条 | 首次渲染关闭 `transition` 防首屏乱飞 |
 | **物理微压反馈** | Tactile Press Scale | `:active` 瞬间微缩至 `scale: 0.97`（`75–95ms`），松开 `180ms` 利落回弹 | 按钮、列表项、卡片点击 | 禁用夸张放大或乱晃 |
+| **悬停预测安全三角** | Safe Triangle / Hover Prediction Cone | 子菜单展开时，以鼠标上一帧坐标与子菜单近侧上下两角构成三角形；指针位于三角形内说明正斜向移向子菜单，保持当前菜单不切；移出三角形立即切换，在三角形内停顿 ≥ 300ms 后切换（左弹菜单自动镜像取右侧两角） | 桌面多级悬停菜单、导航 Hover Mega Menu | 仅限 `@media (hover: hover) and (pointer: fine)` 精细指针生效，**保持键盘导航与触控点击行为不变** |
 
 ### B. 官网展示 & 叙事浏览（按场景按需选 1 个主角）
 | 中文名 | 英文准确词 | 核心写法与参数 | 适用场景 | 禁用/避坑 |
