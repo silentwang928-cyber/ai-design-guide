@@ -1,26 +1,38 @@
-# AI Design Guide（UI/UX 统一审美与反廉价设计规范 v2.1）
+# AI Design Guide（团队自主 UI / UX 设计体系 · v0.1 开发版）
 
-供项目团队与各类 AI Assistant（如网页版 Gemini、DSH / DeepSeek Harness 等）统一查阅的设计规范仓库。核心目标是**消除廉价 AI 味、打造高级统一的产品质感**——融合“反廉价 20 条硬红线 + 防乏味静态材质与几何收口 + 单层零拖影物理微交互缓冲与 4 条动效硬刹车 + WCAG 实测对比度与中途帧验收”。
+> 当前处于 **v0.1 内部打磨阶段（私有仓库）**，待核心规范、多场景库、自动化门禁与代表样板全部成型后再发布 `v1.0` 并公开。
 
-## 文件说明
+本仓库用于统一项目团队与各类 AI 助手的界面审美与工程底线：**用 6 条可机器验收的硬底线守住专业下限，用 3 维风格坐标 + 中英文工艺词典 + 分场景指南拉高表现力上限**——既摆脱紫粉霓虹（AI 味 1.0），也摆脱白灰预制菜与大屏死白空洞（AI 味 2.0）。
 
-| 文件路径 | 用途 |
+## 仓库结构（薄核心 + 词典 + 场景分流 + 强门禁）
+
+| 路径 | 职责 |
 | :--- | :--- |
-| [UI-DESIGN-GUIDE.md](./UI-DESIGN-GUIDE.md) | **核心阅读入口（v2.1）**：场景材质路由、4 步工作流、三层攻防体系（反廉价 20 条红线 / 静态质感与嵌套圆角工艺 / 单层顺序交接与容器高度缓冲 + 4 条硬刹车）、Apple HIG 精华底线与交付核对表 |
-| [skills/ui-anti-slop/SKILL.md](./skills/ui-anti-slop/SKILL.md) | 可直接放入 Agent 全局或项目 `skills/` 目录复用的标准 Skill 文件 |
-| [scripts/contrast.mjs](./scripts/contrast.mjs) | 零依赖离线 Node.js 脚本，用于实测 WCAG 2.x 文字对比度（要求 ≥ 4.5:1） |
-| [scripts/LICENSE.apple-design-skill](./scripts/LICENSE.apple-design-skill) | `scripts/contrast.mjs` 对应的上游 MIT 开源许可声明 |
+| [UI-DESIGN-GUIDE.md](./UI-DESIGN-GUIDE.md) | **单一事实来源**：3 维风格坐标、6 条可机审工程底线、4 条自主审美创作观与真浏览器复查铁关 |
+| [skills/ui-anti-slop/SKILL.md](./skills/ui-anti-slop/SKILL.md) | 精简 Agent 执行入口（4 步闭环 + 场景路由，每次只加载核心 + 最多 1 个场景） |
+| [references/craft-vocabulary.md](./references/craft-vocabulary.md) | 中英文材质、光影、大屏构图、动效与零跳动加载工程词典（精准点菜，告别「写高级一点」） |
+| [scenes/reading-workbench.md](./scenes/reading-workbench.md) | 场景指南：知识阅读 / 笔记 / 备考工作台（含大屏桌面氛围与可视化微件方案） |
+| [scenes/marketing-showcase.md](./scenes/marketing-showcase.md) | 场景指南：产品官网 / 作品集 / 叙事展示页（水玻璃 28 法则、单动效主角、CLS=0） |
+| [scenes/dashboard-tool.md](./scenes/dashboard-tool.md) | 场景指南：高密度效率工具 / 后台 / 仪表盘 |
+| [scripts/contrast.mjs](./scripts/contrast.mjs) | 零依赖离线 WCAG 2.x 双层对比度验收脚本（明暗文字 ≥ 4.5:1 + 非文字控件边框 ≥ 3.0:1） |
+| [scripts/lint-ui.mjs](./scripts/lint-ui.mjs) | 零依赖静态工程底线体检脚本（字号 Token、半像素、暗色防穿帮、Emoji、焦点环、减动效、双层残影等） |
+| [scripts/LICENSE.apple-design-skill](./scripts/LICENSE.apple-design-skill) | 上游对比度算法参考许可声明（MIT） |
+| [LICENSE](./LICENSE) | 本仓库 MIT 开源许可 |
 
-## 快速使用
+## 离线自动化验收（Node 18+，零依赖）
 
-- **网页版 Gemini**：直接将本仓库或 [UI-DESIGN-GUIDE.md](https://raw.githubusercontent.com/silentwang928-cyber/ai-design-guide/main/UI-DESIGN-GUIDE.md) 附在提示词中，要求其严格按三层攻防体系输出设计方案或 Canvas 原型。
-- **DSH（本地 Agent）**：直接读取本仓库或本机 `~/.gemini/config/skills/ui-anti-slop/`，交付前端代码前运行离线脚本实测对比度：
-  ```bash
-  node scripts/contrast.mjs --fg "#1d1d1f" --bg "#f5f5f7"
-  node scripts/contrast.mjs path/to/your.css
-  ```
+```bash
+# 1. 实测页面明暗双模式文字（>= 4.5:1）与非文字控件边框（>= 3.0:1）对比度
+node scripts/contrast.mjs path/to/page.html
+node scripts/contrast.mjs --fg "#524B42" --bg "#FDFCF8"
+node scripts/contrast.mjs --non-text --fg "#827564" --bg "#FDFCF8"
 
-## 第三方许可说明
+# 2. 静态体检 6 条工程硬底线（含暗色防穿帮拦截；工具/效率类可加 --strict-no-overshoot）
+node scripts/lint-ui.mjs path/to/page.html
+node scripts/lint-ui.mjs path/to/page.html --strict-no-overshoot
+```
 
-- `scripts/contrast.mjs` 源自 [dickwu/apple-design-skill](https://github.com/dickwu/apple-design-skill)（MIT License, Copyright (c) 2026 Peilin Wu），完整许可文本见 [scripts/LICENSE.apple-design-skill](./scripts/LICENSE.apple-design-skill)。
-- 本仓库**不包含** Apple 官方 HIG 原文抓取页面，亦未照搬第三方完整 Skill 模板包，所有方法论与工艺准则均为团队融合提炼的原创文档。
+## 致谢与许可说明
+
+- 本体系核心框架与中英文规范为团队原创整理；`scripts/contrast.mjs` 的 WCAG 相对亮度与 Alpha 混合实现参考了 [dickwu/apple-design-skill](https://github.com/dickwu/apple-design-skill)（MIT License），完整许可见 [scripts/LICENSE.apple-design-skill](./scripts/LICENSE.apple-design-skill)。
+- 本仓库以 [MIT License](./LICENSE) 许可。
