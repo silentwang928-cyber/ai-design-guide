@@ -42,7 +42,7 @@
 | [skills/slide-craft/SKILL.md](./skills/slide-craft/SKILL.md) | PPT / 演示文稿执行入口（v0.4 · 原生 `.pptx` 4 步闭环 + 场景路由） |
 | **离线自动化门禁、回归测试与同步工具（`scripts/`）** | |
 | [scripts/contrast.mjs](./scripts/contrast.mjs) | 零依赖 WCAG 2.x 对比度验收（默认 Web `4.5:1 / 3.0:1` + 分级边框门禁，支持 `--strict-borders` 与 `--preset projection` / `screen`） |
-| [scripts/lint-ui.mjs](./scripts/lint-ui.mjs) | 零依赖 Web UI 工程底线静态体检（字号 Token、半像素、暗色防穿帮、Emoji、焦点环、减动效、Sticky/圆角避坑等） |
+| [scripts/lint-ui.mjs](./scripts/lint-ui.mjs) | 零依赖 Web UI 工程底线静态体检（字号 Token、语义角色、暗色分层、行内排版、交互表格锁宽、主面板禁 `translateY`、`input` 防抢输入、SVG/热区/Grid、渐进增强等） |
 | [scripts/lint-slides.mjs](./scripts/lint-slides.mjs) | 零依赖原生 `.pptx` 11 项 OOXML 体检（含 Check 11 PowerPoint 防修复、z-order 叠层识别、`normAutofit`、`--original` 模板基线比对；兼容旧 HTML/MD） |
 | [scripts/test-linters.mjs](./scripts/test-linters.mjs) | 零依赖自动化回归测试套件（仅在 `os.tmpdir()` 合成临时夹具并在 `finally` 清理，零仓库二进制残留） |
 | [scripts/install-skills.mjs](./scripts/install-skills.mjs) | 确定性 Skill 打包安装器：自动重写相对链接、检测并清理孤儿文件 |
@@ -98,7 +98,7 @@ node scripts/lint-slides.mjs path/to/deck.pptx --mode screen
 | :--- | :--- | :--- |
 | `/* @contrast --fg / --bg [min] [说明] */` | `contrast.mjs` / `lint-slides.mjs` | 在 CSS 中追加自定义对比度检查对（默认与自动发现合并去重，显式声明优先） |
 | `/* @contrast-only */` | `contrast.mjs` / `lint-slides.mjs` | 在 CSS 中显式关闭自动发现，仅校验手写的 `@contrast` 清单 |
-| `/* @theme-fixed */` | `lint-ui.mjs` | 写在单条 CSS 声明的分号之前（如 `color: #fff /* @theme-fixed */;`），豁免暗色防穿帮对刻意固定黑白色的拦截 |
+| `/* @theme-fixed */` | `lint-ui.mjs` | 写在单条 CSS 声明的分号之前，豁免暗色硬编码白/黑与 `*-ink` 误作背景拦截（行内禁换行豁免用 `/* @inline-nowrap */`；交互零位移定向豁免用 `/* @table-auto */`、`/* @reading-transition */`、`/* @clamp-on-input-ok */`） |
 | `<!-- @slide-appendix -->` | `lint-slides.mjs` | 标注附录页（Backup Slides），豁免主流程单页字数、要点数与表格密度上限 |
 
 ---

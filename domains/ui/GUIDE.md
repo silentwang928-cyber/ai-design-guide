@@ -24,10 +24,10 @@
 ### 1. 双层对比度 + 三层边框 + 暗色防穿帮（WCAG 2.x）
 - **文字对比度 ≥ 4.5:1**（明暗双模式下正文、次文字、标签、提示一律实测 ≥ 4.5:1；暗色正文宜用柔和浅灰/暖白替代刺眼纯白 `#fff`）。
 - **三层边框层级（静态容器与交互控件分治）**：
-  1. `--border`（静态装饰分隔）：用于低噪分割线与静态分组，优先靠表面深浅阶梯（Tonal Elevation）与留白拉开层级，避免“框套框”线框噪音；
-  2. `--border-control`（次级控件静息边）：用于已落底次级按钮/标签的柔和静息轮廓；`contrast.mjs` 默认对 `1.4:1–3.0:1` 区间输出 `[建议]`（`< 1.4:1` 或传入 `--strict-borders` 时按 `≥ 3:1` 硬拦截）；
+  1. `--border`（静态装饰分隔）：用于低噪分割线、静态分组及**高频成群出现的筛选标签、预设卡与矩阵缩略格静息态**（悬停/聚焦/激活态再提亮描边），避免窄侧栏沦为线框网格；
+  2. `--border-control`（次级控件静息边）：用于独立次级按钮与表单控件的柔和轮廓；`contrast.mjs` 默认对 `1.4:1–3.0:1` 区间输出 `[建议]`（`< 1.4:1` 或传入 `--strict-borders` 时按 `≥ 3:1` 硬拦截）；
   3. `--border-strong` / `--input-border` / `--focus-ring`（活跃、输入框与焦点硬底线）：悬停、激活、输入框边界与焦点环在明暗双模式下对相邻底色**必须硬达 ≥ 3:1**（WCAG 1.4.11）。
-- **单一事实暗色源与防穿帮铁律**：暗色模式以低眩光深灰/深炭分层（卡片、弹窗逐级微亮），禁止仅把画布涂成纯黑；推荐在 `<head>` 首屏渲染前用极短同步脚本解析本地偏好与 `prefers-color-scheme`，统一写入 `html[data-theme="dark"]`（同步 `<meta name="color-scheme">`），CSS 只维护 1 份暗色变量表防止双份漂移；所有卡片、输入框、下拉层和原生 `<dialog>` 弹窗**必须 100% 走语义主题变量**，严禁在子组件中硬编码 `background: white / #fff` 或 `color: #000 / #fff`。
+- **单一事实暗色源、凹槽分层与防穿帮**：暗色模式通过 `<head>` 同步脚本统一写入 `html[data-theme="dark"]`（同步 `<meta name="color-scheme">`），禁止组件硬编码白/黑底或将 `*-ink` 前景色变量误作背景；分段托盘/进度轨道等凹槽使用比 `--surface` 更暗的 `--well-bg`（或 `--rail-bg`），保证**「凹槽底 < 静息态 ≤ 悬停态 < 激活态」**亮度单调递增。
 
 ### 2. 字号阶梯变量化 & 跨端中文字体栈
 - 在 `:root` 中定义 **5–6 档字号 CSS Token**（`--fs-xs` ~ `--fs-xl/2xl`），组件样式统一引用变量，**禁止随手裸写字面值、半像素（如 `12.5px`）及 JS 内联 `style="font-size:..."`**。
@@ -44,14 +44,20 @@
 - **控件不混维度**：分段控件（`role="tablist"`）内只放同一维度选项（如内容模式 `原理 | 口语`），不把不同维度的视图切换混塞进来。
 - **组件与图标统一**：同语义开关统一控件形态；全站单套矢量图标，**严禁使用彩色 Emoji 当 UI 图标**；禁止模态弹窗内再叠模态弹窗。
 
-### 5. 无障碍、滚位稳固与首秒零跳动（Zero-CLS）
-- **热区与键盘**：移动端点击目标 ≥ **44 × 44 px**，桌面端 ≥ **28 × 28 px**；保留清晰 `:focus-visible` 焦点环；`tablist` 必须配方向键（`←/→`）与 `tabpanel` 语义；不劫持空格滚动等浏览器基础热键；纯图标按钮配 `aria-label`。
-- **滚动稳位与圆角细节避坑**：根容器加 `scrollbar-gutter: stable`；侧栏/弹窗内部滚动加 `overscroll-behavior: contain` 并配透明底细滚动条；横向防溢出统一用 **`overflow-x: clip`**（严禁在含 `position: sticky` 的祖先链使用 `overflow-x: hidden`，否则会静默破坏吸顶）；带 `border-radius` 的容器做单边 `2–4px` 彩条时改用 `overflow: hidden` 内 `::before` 或 `inset box-shadow`，避免直接 `border-top/left` 产生圆角斜切缺口。
+### 5. 无障碍、滚位稳固与交互零位移（Zero-CLS & Zero Interaction Layout Shift）
+- **热区与键盘**：移动端点击目标 ≥ **44 × 44 px**，桌面端 ≥ **28 × 28 px**（复选框等小控件须外包 `<label>`）；保留清晰 `:focus-visible` 焦点环；`tablist` 配方向键与 `tabpanel`；导航用 `:target-current` 时须同步提供 `[aria-current="true"]` 样式；不劫持空格滚动；纯图标按钮配 `aria-label`。
+- **视口预算、小屏身份与行内/SVG 守恒**：固定侧栏非滚动头部桌面端 **≤ 38% 视口高**；小屏顶栏可隐副标题/版本号，但**严禁将主品牌/标题全部 `display: none`**，表格转卡片保留严重等级/状态/核心数值；正文行内代码与强调词保持 `display: inline` + `box-decoration-break: clone` + `overflow-wrap: anywhere`（禁滥用 `white-space: nowrap`）；宽幅含字 SVG 须设 `min-width` 横向滚动或窄屏重绘，保证渲染字号 **≥ 10px**。
+- **单一派生真相源与受控输入防抢焦点**：搜索过滤与角标计数共用同一谓词函数；派生状态（如全勾选自动闭环、取消即回退）收口为唯一 helper；动态推荐/最优摘要须先排除不可行项（过载、超上下文窗口），严禁将不可用方案标为「最优推荐」；**受控数字输入严禁在 `input` 事件中用 `Math.max(min, ...)` 反向覆写当前聚焦输入框的 `value`**（否则输入多位数字时首字即被强改），须允许自由输入并仅在 `change` / `blur` 时做边界 Clamp 与关联控件同步。
+- **交互零位移（Zero Interaction Layout Shift）**：
+  - **严禁在主内容上方插拔文档流横幅**：任何由交互触发的警示条/状态栏（如冲突提示、前缀遮蔽告警、模式开启提示），禁止在主工作区上方通过 `hidden` / `display: none` 切换显隐把整页往下推；必须改为**常驻固定高度的状态槽**（无异常时展示中性正常状态文案），或改用不占文档流的角标/悬浮层。
+  - **交互式表格与动态输出区必须锁尺寸**：凡包含切换开关、动态徽章或增删标签的 `<table>`，必须声明 `table-layout: fixed` 并配合 `<colgroup>` 或显式列宽；动态状态徽章应设定稳定 `min-width`，防止字数变化引起整表列宽抖动；随预设或输入动态变化行数的预览框、终端面板与裁决说明区，必须设置合理的 `min-height` 预留缓冲行高。
+- **滚动稳位与圆角细节避坑**：根容器加 `scrollbar-gutter: stable`；侧栏/弹窗内部滚动加 `overscroll-behavior: contain`；横向防溢出统一用 **`overflow-x: clip`**（禁在 `sticky` 祖先用 `overflow-x: hidden`）；圆角容器单边 `2–4px` 彩条改用 `overflow: hidden` 内 `::before` 或 `inset box-shadow` 防斜切缺口。
 - **悬停/聚焦零布局抖动**：`hover` 与 `focus-visible` 态布局位移严格为 **`0px`**——文字加粗用隐藏粗体伪元素预先占宽，描边态默认预留 `border: 1px solid transparent` 槽位，放大与显隐仅驱动 `transform` / `opacity`，严禁在交互态改变盒模型尺寸推挤邻居元素。
 - **首秒零跳动加载**：异步图片、视频与懒加载模块必须预先锁定 `aspect-ratio` 或 1:1 骨架占位（实测 CLS = 0.000）；网速快于 **260ms** 时不闪现骨架屏（快网防闪）；大图采用模糊渐清（Blur-Up）合焦入场。
-- **系统偏好尊重**：精细适配 `prefers-reduced-motion`（在 `no-preference` 内启用空间位移，**严禁全局 `* { duration: 0.01ms !important }`**）及 `forced-colors`。
+- **系统偏好尊重**：精细适配 `prefers-reduced-motion`（在 `no-preference` 内启用空间位移，JS 判 `CSS.supports('animation-timeline: scroll()')` 须同步判减动效，**严禁全局 `* { duration: 0.01ms !important }`**）及 `forced-colors`。
 
 ### 6. 物理连续、每屏单主角与零拖影
+- **高频工具台禁止整块面板 `translateY` 位移**：仅阅读/翻页类单篇精读视图允许轻微纵向入场动效；仪表盘、规则控制台、表单沙箱的 Tab / 视图切换严禁对整块主区域容器使用 `translateY`，只允许纯 `opacity` 过渡或即时切换。
 - **尺寸与内容变化有缓冲**：同容器内切换模式或展开列表导致高度骤变时，做平滑可打断的高度缓冲（跨视口长列表采用视口底边截断缓冲，结束后释放 `auto`）。
 - **严禁双层透明文字叠压拖影**：文字区域切换一律采用**单层顺序交接**（旧内容先快退清场，再滑入新内容），禁止克隆双层文字互相透明划过。
 - **每屏最多 1 个动效主角**：禁止多处动效同时抢戏叠罗汉；高频连按（如 `< 260ms`）自动瞬达；随时可中途打断接管；严禁 `transition: all`。
@@ -89,13 +95,14 @@
    # 双层对比度检查（明暗文字 >= 4.5:1，强边框/指示器 >= 3.0:1；加 --strict-borders 将静息 --border-control 也硬拦截）
    node scripts/contrast.mjs path/to/page.html
 
-   # 工程底线静态体检（含字号 Token、半像素、暗色防穿帮、Emoji、焦点环、减动效、Sticky/圆角避坑等）
+   # 工程底线静态体检（含字号 Token、语义角色、暗色分层、行内排版、交互零位移/表格锁宽/防抢输入、SVG/热区/Grid、渐进增强等）
    node scripts/lint-ui.mjs path/to/page.html
    ```
-   - **脚本注解速查（CSS 注释内按需使用）**：
+   - **脚本注解速查（CSS / JS 注释内按需使用）**：
      - `/* @contrast --fg / --bg [min] [说明] */`：向 `contrast.mjs` 追加自定义色对（默认与自动发现合并去重）；
      - `/* @contrast-only */`：显式关闭自动发现，仅校验手写 `@contrast` 清单；
-     - `/* @theme-fixed */`：附在单条 CSS 声明行内，豁免 `lint-ui.mjs` 暗色防穿帮对刻意固定黑白色的拦截。
+     - `/* @theme-fixed */`：豁免暗色硬编码黑白与 `*-ink` 作背景检查（行内禁换行豁免用 `/* @inline-nowrap */`）；
+     - `/* @table-auto */` / `/* @reading-transition */` / `/* @clamp-on-input-ok */`：分别按需豁免交互表格锁列宽、单篇精读纵向入场位移与特殊 `input` 即时截断场景。
 2. **真浏览器多尺度检查**：
    - 检查 **1440×900（或 1280×860）大屏 + 390×844 移动端 + 明暗双模式**，确认 0 控制台报错、0 横向溢出。
    - **1/4 缩略重心复查**：整体退远看画面构图，确认主舞台与外围桌面有清晰层次、不显空洞孤立。

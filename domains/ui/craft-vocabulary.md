@@ -46,6 +46,8 @@
 | **物理微压反馈** | Tactile Press Scale | `:active` 瞬间微缩至 `scale: 0.97`（`75–95ms`），松开 `180ms` 利落回弹 | 按钮、列表项、卡片点击 | 禁用夸张放大或乱晃 |
 | **悬停预测安全三角** | Safe Triangle / Hover Prediction Cone | 子菜单展开时，以鼠标上一帧坐标与子菜单近侧上下两角构成三角形；指针位于三角形内说明正斜向移向子菜单，保持当前菜单不切；移出三角形立即切换，在三角形内停顿 ≥ 300ms 后切换（左弹菜单自动镜像取右侧两角） | 桌面多级悬停菜单、导航 Hover Mega Menu | 仅限 `@media (hover: hover) and (pointer: fine)` 精细指针生效，**保持键盘导航与触控点击行为不变** |
 | **悬停/聚焦零抖动** | Hover & Focus Zero-Jitter | 粗体切换用隐藏粗体伪元素预先占宽；描边预设 `border: 1px solid transparent` 占槽；缩放/显隐仅用 `transform` 与 `opacity`，确保 `hover` 和 `focus-visible` 位移严格 `0px` | 导航项、标签页、可聚焦卡片、工具栏按钮 | 严禁交互态临时改 `font-weight`、`border-width`、`padding` 或宽高推挤邻居 |
+| **常驻固定高度状态槽** | Fixed-Height Status Slot | 主工作区上方预留恒定高度状态栏，无异常时展示低噪正常态摘要，有冲突/告警时原地切换色彩与文案，布局位移严格 `0px` | 规则编排冲突告警、模式提示栏、控制台顶部状态条 | 严禁在主内容上方用 `hidden` / `display: none` 动态插拔横幅把整页往下推 |
+| **交互表格与输出区锁尺寸** | Locked Table & Output Buffer | 交互表格声明 `table-layout: fixed` + `<colgroup>` / 显式列宽、状态徽章定 `min-width`；动态终端/裁决说明区预设 `min-height` 缓冲行高 | 规则表、状态列表、HTTP/CLI 响应预览终端 | 严禁开关/徽章文案变长引发整表列宽抖动或输出区反复跳高 |
 | **分组隔离高亮滑块** | Scoped Group Highlight | 同一导航分组内切换时高亮背景平滑滑动；跨分组切换时淡出再淡入，通过分组独立 `view-transition-name` 或分域状态动画防止高亮横扫无关分组标题 | 多分组侧边栏、分段设置导航、分类目录 | 严禁单滑块跨越分组标题与其他无关菜单项 |
 | **原位锚定折叠** | Anchored Collapse & Content-Aware Fold | 折叠开关固定锚定在左上角原位，连点零鼠标挪移；按内容类型择法——图标清晰的导航先藏文字收窄，长列表整块滑出保留原位开关，详情面板收起后将关键状态留于标题下 | AI 对话侧栏、多栏工作台、属性检查器 | 严禁折叠后开关位置漂移或将长列表粗暴压扁 |
 | **伸缩式文件夹标签栏（可选）** | Elastic Folder Tab (Optional) | 选中项与内容区同底色，左右邻接背景以内侧凹圆角形成外弯弧线；选中背板用像素定位 `clip-path` + 固定圆角实现，切换时移动方向前缘先到达、后缘跟进形成拉伸感 | 桌面多标签工作区、文档切换栏 | 仅作为单屏唯一动效主角按需选用，须在 `reduced-motion` 下静态切态 |

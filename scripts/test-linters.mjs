@@ -4,7 +4,7 @@
  *
  * 覆盖：
  *   1. scripts/contrast.mjs（复合 :root、暗色后代不污染、分级边框门禁、--accent-indicator/--canvas、@contrast 合并与 @contrast-only、颜色/fallback 解析）
- *   2. scripts/lint-ui.mjs（省略分号 transition:all、--fs-* 半像素、暗色穿帮 color/html .modal/CSS4 rgb()、SimSun vs STZhongsong、嵌套 Emoji、* 0.01ms、重复暗色块、overflow-x:hidden+sticky、单边粗边框+圆角）
+ *   2. scripts/lint-ui.mjs（省略分号 transition:all、--fs-* 半像素、暗色穿帮 color/html .modal/CSS4 rgb()、SimSun vs STZhongsong、嵌套 Emoji、* 0.01ms、重复暗色块、overflow-x:hidden+sticky、单边粗边框+圆角、交互表格 table-layout:fixed、主面板禁 translateY、input 防抢输入、警示横幅提醒）
  *   3. scripts/lint-slides.mjs（P0 #1-#5、P1 解析补强、Check 11 PowerPoint 防修复校验、--original 模板基线比对、HTML/MD 兼容轨）
  *   4. scripts/install-skills.mjs（临时目录打包安装、--check 孤儿文件漂移拦截、安装自动清理孤儿）
  *
@@ -546,6 +546,372 @@ a:focus-visible { outline: 2px solid var(--a); }
   assert.match(res.stdout, /overflow-x: hidden 与 position: sticky/);
   assert.match(res.stdout, /card-notch \(border-top\)/);
   assert.doesNotMatch(res.stdout, /oral-tip/);
+});
+
+test('lint-ui.mjs: Token *-ink 误作背景 & 深色表面明暗倒挂（含正反用例）', async () => {
+  const fBad = path.join(tmpDir, 'ui-ink-dark-bad.html');
+  await writeFile(
+    fBad,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; --surface: #FFFFFF; --surface-soft: #F2F4F5; --ok-ink: #145334; --ok-bar: #1F7A4A; }
+html[data-theme="dark"] { --surface: #18201E; --surface-soft: #202927; --ok-ink: #86DBA8; --ok-bar: #4AB87A; }
+.action-checkbox:checked { background-color: var(--ok-ink); }
+.matrix-cell { background-color: var(--surface-soft); }
+.matrix-cell:hover { background-color: var(--surface); }
+.mode-switch { background-color: var(--surface-soft); }
+.mode-btn[aria-pressed="true"] { background-color: var(--surface); }
+a:focus-visible { outline: 2px solid var(--ok-bar); }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body><div class="mode-switch"><button class="mode-btn" aria-pressed="true">A</button></div></body></html>`,
+    'utf8',
+  );
+  const rBad = runNode(LINT_UI_SCRIPT, [fBad]);
+  assert.equal(rBad.status, 1);
+  assert.match(rBad.stdout, /Token 语义角色越界.*\.action-checkbox:checked/);
+  assert.match(rBad.stdout, /\.matrix-cell:hover 悬停变暗/);
+  assert.match(rBad.stdout, /容器 \.mode-switch\(--surface-soft\) 内激活态 \.mode-btn\[aria-pressed="true"\]\(--surface\)/);
+
+  const fGood = path.join(tmpDir, 'ui-ink-dark-good.html');
+  await writeFile(
+    fGood,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; --well-bg: #E6E9EC; --surface: #FFFFFF; --surface-soft: #F3F5F7; --ok-bar: #1F7A4A; --ink: #111111; }
+html[data-theme="dark"] { --well-bg: #121619; --surface: #1B2126; --surface-soft: #232B32; --ok-bar: #4AB87A; --ink: #E5E9EC; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.action-checkbox:checked { background-color: var(--ok-bar); }
+.mode-switch { background-color: var(--well-bg); }
+.mode-btn[aria-pressed="true"] { background-color: var(--surface-soft); }
+.matrix-cell { background-color: var(--surface); }
+.matrix-cell:hover { background-color: var(--surface-soft); }
+a:focus-visible { outline: 2px solid var(--ok-bar); }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body><div class="mode-switch"><button class="mode-btn" aria-pressed="true">A</button></div></body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(LINT_UI_SCRIPT, [fGood]);
+  assert.equal(rGood.status, 0, `合规深色凹槽分层应零失败:\n${rGood.stdout}`);
+});
+
+test('lint-ui.mjs: 行内 nowrap 与盒模型切换 / Grid 未闭合槽位 / @container 排序栏提醒', async () => {
+  const fBad = path.join(tmpDir, 'ui-inline-grid-bad.css');
+  await writeFile(
+    fBad,
+    `
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.inline-code { white-space: nowrap; }
+.cloze-target.is-masked { display: inline-block; position: relative; }
+.cloze-target.is-masked::after { content: "点击"; position: absolute; inset: 0; }
+@media (max-width: 980px) {
+  .row { grid-template-areas: "id status" "title title"; }
+  .c-id { grid-area: id; }
+  .c-title { grid-area: title; }
+}
+/* comment */ @container (max-width: 720px) {
+  .tbl thead { display: none; }
+}
+@media (max-width: 760px) {
+  .mobile-sort-bar { display: flex; }
+}
+a:focus-visible { outline: 2px solid #000; }
+@media (prefers-reduced-motion: no-preference) {}
+`,
+    'utf8',
+  );
+  const rBad = runNode(LINT_UI_SCRIPT, [fBad]);
+  assert.equal(rBad.status, 1);
+  assert.match(rBad.stdout, /行内文本滥用 white-space: nowrap.*\.inline-code/);
+  assert.match(rBad.stdout, /行内状态类切换盒模型或叠字/);
+  assert.match(rBad.stdout, /Grid 槽位未闭合.*status/);
+  assert.match(rBad.stdout, /@container \(720px\).*@media \(760px\)/);
+});
+
+test('lint-ui.mjs: 宽幅 SVG 窄屏字号、小屏热区、animation-timeline 漏判与 aria-current 同步', async () => {
+  const fBad = path.join(tmpDir, 'ui-svg-enh-bad.html');
+  await writeFile(
+    fBad,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; --accent: #9E331F; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.bench-svg { width: 100%; height: auto; }
+.toc-link:is(:target-current, .target-current) { color: var(--accent); }
+.faq-item summary::before { width: 10px; height: 10px; }
+@media (max-width: 640px) {
+  .mini-btn { min-height: 28px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll()) {
+    .prog { animation-timeline: scroll(root block); }
+  }
+}
+a:focus-visible { outline: 2px solid var(--accent); }
+</style></head><body>
+<nav><a href="#s1" class="toc-link" aria-current="true">S1</a></nav>
+<svg id="chart" class="bench-svg" viewBox="0 0 640 200"><text x="10" y="20" font-size="11">P99</text></svg>
+<script>const ok = CSS.supports('animation-timeline: scroll()');</script>
+</body></html>`,
+    'utf8',
+  );
+  const rBad = runNode(LINT_UI_SCRIPT, [fBad]);
+  assert.equal(rBad.status, 1);
+  assert.match(rBad.stdout, /宽幅 SVG 窄屏字号过小.*#chart/);
+  assert.match(rBad.stdout, /移动端触控热区不足 36px.*\.mini-btn/);
+  assert.doesNotMatch(rBad.stdout, /\.faq-item/);
+  assert.match(rBad.stdout, /animation-timeline: scroll\(\).*prefers-reduced-motion/);
+  assert.match(rBad.stdout, /缺少 \[aria-current="true"\] 兜底样式.*\.toc-link/);
+
+  const fGood = path.join(tmpDir, 'ui-svg-enh-good.html');
+  await writeFile(
+    fGood,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; --accent: #9E331F; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.bench-svg { width: 100%; min-width: 560px; height: auto; }
+.toc-link:is(:target-current, .target-current), .toc-link[aria-current="true"] { color: var(--accent); }
+@media (max-width: 640px) {
+  .mini-btn { min-height: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll()) {
+    .prog { animation-timeline: scroll(root block); }
+  }
+}
+a:focus-visible { outline: 2px solid var(--accent); }
+</style></head><body>
+<nav><a href="#s1" class="toc-link" aria-current="true">S1</a></nav>
+<svg id="chart" class="bench-svg" viewBox="0 0 640 200"><text x="10" y="20" font-size="11">P99</text></svg>
+<script>const ok = CSS.supports('animation-timeline: scroll()') && window.matchMedia('(prefers-reduced-motion: no-preference)').matches;</script>
+</body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(LINT_UI_SCRIPT, [fGood]);
+  assert.equal(rGood.status, 0, `合规 SVG/进度条/aria-current 应零失败:\n${rGood.stdout}`);
+});
+
+test('lint-ui.mjs: 交互表格缺失 table-layout: fixed 拦截、带 colgroup 放行与 @table-auto 豁免', async () => {
+  const fBad = path.join(tmpDir, 'ui-table-fixed-bad.html');
+  await writeFile(
+    fBad,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.rules-table { width: 100%; border-collapse: collapse; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<table class="rules-table"><thead><tr><th>规则</th><th>状态</th></tr></thead><tbody id="rulesBody"></tbody></table>
+<script>document.getElementById('rulesBody').innerHTML = '<tr><td>P1</td><td><span class="status-badge">运行中</span><input type="checkbox"></td></tr>';</script>
+</body></html>`,
+    'utf8',
+  );
+  const rBad = runNode(LINT_UI_SCRIPT, [fBad]);
+  assert.equal(rBad.status, 1, 'JS 渲染含开关/徽章的交互表格缺失 table-layout: fixed 必须 FAIL');
+  assert.match(rBad.stdout, /交互表格缺失 table-layout: fixed.*\.rules-table/);
+
+  const fGood = path.join(tmpDir, 'ui-table-fixed-good.html');
+  await writeFile(
+    fGood,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.rules-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<table class="rules-table"><colgroup><col style="width:60%"><col style="width:40%"></colgroup><tbody><tr><td>P1</td><td><label><input type="checkbox"> 启用</label></td></tr></tbody></table>
+</body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(LINT_UI_SCRIPT, [fGood]);
+  assert.equal(rGood.status, 0, `已声明 table-layout: fixed + colgroup 应通过:\n${rGood.stdout}`);
+  assert.match(rGood.stdout, /交互表格已声明 table-layout: fixed/);
+
+  const fExempt = path.join(tmpDir, 'ui-table-auto-exempt.html');
+  await writeFile(
+    fExempt,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.rules-table { width: 100%; table-layout: auto /* @table-auto */; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<table class="rules-table"><tbody><tr><td><button type="button">编辑</button></td></tr></tbody></table>
+</body></html>`,
+    'utf8',
+  );
+  assert.equal(runNode(LINT_UI_SCRIPT, [fExempt]).status, 0, '@table-auto 注解应正确豁免');
+});
+
+test('lint-ui.mjs: 主面板切页动画滥用 translateY 拦截、纯 opacity 放行与 @reading-transition 豁免', async () => {
+  const fBad = path.join(tmpDir, 'ui-panel-ty-bad.html');
+  await writeFile(
+    fBad,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+@media (prefers-reduced-motion: no-preference) {
+  .view-panel.panel-enter { animation: panelIn 160ms ease-out both; }
+  @keyframes panelIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+}
+a:focus-visible { outline: 2px solid #1F5E8C; }
+</style></head><body>
+<div role="tablist"><button role="tab" aria-selected="true">规则</button></div>
+<section role="tabpanel" class="view-panel"></section>
+<script>document.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight') {} });</script>
+</body></html>`,
+    'utf8',
+  );
+  const rBad = runNode(LINT_UI_SCRIPT, [fBad]);
+  assert.equal(rBad.status, 1, '主面板切页动画使用 translateY 必须 FAIL');
+  assert.match(rBad.stdout, /主面板切页动画滥用 translateY 位移.*panelIn/);
+
+  const fGood = path.join(tmpDir, 'ui-panel-opacity-good.html');
+  await writeFile(
+    fGood,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+@media (prefers-reduced-motion: no-preference) {
+  .view-panel.panel-enter { animation: panelFade 140ms ease-out both; }
+  @keyframes panelFade { from { opacity: 0; } to { opacity: 1; } }
+}
+a:focus-visible { outline: 2px solid #1F5E8C; }
+</style></head><body>
+<div role="tablist"><button role="tab" aria-selected="true">规则</button></div>
+<section role="tabpanel" class="view-panel"></section>
+<script>document.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight') {} });</script>
+</body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(LINT_UI_SCRIPT, [fGood]);
+  assert.equal(rGood.status, 0, `纯 opacity 面板切换应 PASS:\n${rGood.stdout}`);
+  assert.match(rGood.stdout, /主面板 Tab\/视图切换无 translateY 纵向位移抖动/);
+
+  const fReading = path.join(tmpDir, 'ui-panel-reading-exempt.html');
+  await writeFile(
+    fReading,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+@media (prefers-reduced-motion: no-preference) {
+  .view-panel.panel-enter { animation: folioIn 180ms ease-out both /* @reading-transition */; }
+  @keyframes folioIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+}
+a:focus-visible { outline: 2px solid #1F5E8C; }
+</style></head><body>
+<section role="tabpanel" class="view-panel"></section>
+</body></html>`,
+    'utf8',
+  );
+  assert.equal(runNode(LINT_UI_SCRIPT, [fReading]).status, 0, '@reading-transition 注解应放行单篇精读纵向入场');
+});
+
+test('lint-ui.mjs: input 事件内 Math.max 覆写输入框值拦截、blur/change 校正放行与顶部 hidden 横幅提醒', async () => {
+  const fBad = path.join(tmpDir, 'ui-input-clamp-bad.html');
+  await writeFile(
+    fBad,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<div class="shadow-alert" hidden>前缀遮蔽警示</div>
+<input id="qpsInput" type="number" value="450">
+<script>
+const qpsInput = document.getElementById('qpsInput');
+qpsInput.addEventListener('input', (e) => {
+  const v = Math.max(10, Math.min(15000, Number(e.target.value) || 10));
+  e.target.value = v;
+});
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rBad = runNode(LINT_UI_SCRIPT, [fBad]);
+  assert.equal(rBad.status, 1, 'input 事件内 Math.max 覆写 e.target.value 必须 FAIL');
+  assert.match(rBad.stdout, /input 事件内使用 Math\.max 反向覆写当前输入框 value/);
+  assert.match(rBad.stdout, /\[提醒\].*hidden 显隐切换的警示\/状态横幅/);
+
+  const fBadReceiver = path.join(tmpDir, 'ui-input-clamp-rec.html');
+  await writeFile(
+    fBadReceiver,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<input id="timeoutInput" type="number" value="3000">
+<script>
+const timeoutInput = document.getElementById('timeoutInput');
+timeoutInput.addEventListener('input', () => {
+  timeoutInput.value = Math.max(100, parseInt(timeoutInput.value, 10) || 100);
+});
+</script>
+</body></html>`,
+    'utf8',
+  );
+  assert.equal(runNode(LINT_UI_SCRIPT, [fBadReceiver]).status, 1, 'input 事件覆写同接收者 timeoutInput.value 必须 FAIL');
+
+  const fBadNamed = path.join(tmpDir, 'ui-input-clamp-named.html');
+  await writeFile(
+    fBadNamed,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<input id="simQps" type="number" value="320">
+<script>
+const simQps = document.getElementById('simQps');
+function handleQps(evt) {
+  const clamped = Math.max(10, Number(evt.target.value) || 10);
+  evt.target.value = clamped;
+}
+simQps.addEventListener('input', handleQps);
+</script>
+</body></html>`,
+    'utf8',
+  );
+  assert.equal(runNode(LINT_UI_SCRIPT, [fBadNamed]).status, 1, '具名函数 input 监听内 Math.max 覆写 evt.target.value 必须 FAIL');
+
+  const fGood = path.join(tmpDir, 'ui-input-clamp-good.html');
+  await writeFile(
+    fGood,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<dialog><p class="alert-banner" hidden>校验失败</p></dialog>
+<input id="qpsInput" type="number" value="450">
+<input id="qpsRange" type="range" value="450">
+<script>
+const qpsInput = document.getElementById('qpsInput');
+const qpsRange = document.getElementById('qpsRange');
+qpsInput.addEventListener('input', () => {
+  const n = Number(qpsInput.value);
+  if (!Number.isFinite(n) || n < 1) return;
+  qpsRange.value = Math.min(10000, Math.max(10, n));
+});
+qpsInput.addEventListener('blur', () => {
+  qpsInput.value = Math.max(10, Math.min(15000, parseInt(qpsInput.value, 10) || 10));
+});
+qpsRange.addEventListener('input', () => {
+  qpsInput.value = qpsRange.value;
+});
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(LINT_UI_SCRIPT, [fGood]);
+  assert.equal(rGood.status, 0, `input 仅同步滑块、blur 做 Clamp 应通过:\n${rGood.stdout}`);
+  assert.match(rGood.stdout, /input 事件无 Math\.max 反向覆写抢输入隐患/);
+  assert.doesNotMatch(rGood.stdout, /hidden 显隐切换的警示\/状态横幅/, '<dialog> 内部错误提示不得误报顶栏横幅');
 });
 
 // ==================== 3. lint-slides.mjs 测试 ====================
