@@ -5,8 +5,8 @@
  * 用法：
  *   node scripts/lint-ui.mjs <file.html|file.css> [--strict-no-overshoot]
  *
- * 自动检查 6 条可机器验收的硬底线：
- *   1. 字号 Token 纪律：禁止裸写半像素字号、禁止绕开变量随手散写过多裸字号、禁止内联 style="font-size:..."
+ * 自动检查 16 大类可机器验收的工程与审美底线：
+ *   1. 字号 Token 与最小可读字号纪律：禁止裸写半像素字号、禁止散写裸字号、禁止内联 font-size、拦截核心正文/按钮/输入/表格大面积使用 < 12px
  *   2. 禁止 transition: all
  *   3. 禁止双层透明文字叠影残影模式（.ghost-layer）
  *   4. 中文标题字体栈避开 Windows SimSun 假粗体
@@ -16,9 +16,12 @@
  *   8. Token 语义角色隔离：拦截将 *-ink 前景色变量直接用作 background/background-color
  *   9. 深色表面明暗倒挂：检测 --surface-soft 亮于 --surface 时激活态/悬停态反而变暗的反直觉分层
  *  10. 行内排版守恒：拦截行内代码/强调词无条件 white-space: nowrap 及遮盖态切换 inline-block 叠字
- *  11. 响应式结构完整性：Grid 槽位闭合、@container/@media 排序栏配对、SVG 窄屏字号、小屏热区与裸 checkbox
+ *  11. 响应式结构完整性：Grid 槽位闭合、@container/@media 排序栏配对、SVG 窄屏等效字号（含 JS 动态注入）、小屏热区（含 range/number）、裸 checkbox 与手机端误藏纯图标按钮 SVG
  *  12. 渐进增强与状态同步：animation-timeline 减动效 JS 漏判、:target-current 缺少 [aria-current="true"]
- *  13. 交互零位移与受控输入防抢焦点：交互表格缺失 table-layout: fixed、主面板切页动画滥用 translateY、input 事件内 Math.max 覆写输入框值、主区顶部横幅插拔提醒
+ *  13. 交互零位移、受控输入与原地更新：交互表格缺失 table-layout: fixed、主面板切页动画滥用 translateY、input 事件内 Math.max 覆写输入框值、input 未判空直接 Number("") 误触发 0、带 CSS transition 的 SVG/高频 HTML 控件被 innerHTML 销毁重建、高频控件焦点保持与全站点击控件手感一致提醒
+ *  14. 审美坏味道轻量体检（[WARN]）：过度滥用 font-weight: 700、无意义 24px 点阵背景套壳、列表内带边框胶囊贴纸轰炸（单条预算 <= 1）与简笔画四方框 SVG 流程图
+ *  15. 运行期 JS 零报错静态底线：内联脚本语法编译校验（node:vm）与未声明自由标识符静态拦截（防缺漏变量声明导致首屏白板）
+ *  16. DOM ID 唯一性底线：拦截静态 HTML 重复 id 及 JS 用 innerHTML / cloneNode(true) 整块复制含 id 容器（如桌面侧栏克隆进移动抽屉）的反模式
  *
  * 任一 [FAIL] 硬失败时退出码为 1；[WARN] 提醒不阻塞但须人工复核。
  */
@@ -26,21 +29,30 @@
 import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { themeVars, resolveColor, luminance, composite } from './contrast.mjs';
 
 function extractParts(source, filePath) {
   const lower = filePath.toLowerCase();
-  if (lower.endsWith('.css')) return { isHtml: false, css: source, html: '', js: '' };
+  if (lower.endsWith('.css')) return { isHtml: false, css: source, html: '', js: '', scripts: [] };
   const isHtml = lower.endsWith('.html') || lower.endsWith('.htm') || /<html\b|<style\b[^>]*>[\s\S]*?<\/style>/i.test(source);
-  if (!isHtml) return { isHtml: false, css: source, html: '', js: '' };
+  if (!isHtml) return { isHtml: false, css: source, html: '', js: '', scripts: [] };
   const cssParts = [];
   for (const m of source.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) cssParts.push(m[1]);
-  const jsParts = [];
-  for (const m of source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) jsParts.push(m[1]);
+  const scripts = [];
+  for (const m of source.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    const attrs = m[1] || '';
+    const body = m[2] || '';
+    if (/\bsrc\s*=/i.test(attrs)) continue;
+    const typeM = attrs.match(/\btype\s*=\s*["']([^"']+)["']/i);
+    const typeVal = typeM ? typeM[1].trim().toLowerCase() : '';
+    if (typeVal && !/^(?:text\/javascript|application\/javascript|module)$/.test(typeVal)) continue;
+    if (body.trim()) scripts.push({ code: body, isModule: typeVal === 'module' });
+  }
   const htmlOnly = source
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-  return { isHtml: true, css: cssParts.join('\n'), html: htmlOnly, js: jsParts.join('\n') };
+  return { isHtml: true, css: cssParts.join('\n'), html: htmlOnly, js: scripts.map((s) => s.code).join('\n'), scripts };
 }
 
 function stripCssComments(css) {
@@ -232,6 +244,8 @@ function getDeclMap(blk) {
   return map;
 }
 
+const JS_OPT_OUT_RE = /@(?:clamp-on-input-ok|empty-number-ok|svg-rebuild-ok|focus-preserve-ok|pill-budget-ok|svg-box-ok|dom-rebuild-ok|globals|dup-id-ok)/i;
+
 function stripJsCommentsKeepAnnotations(js) {
   let out = '';
   let quote = '';
@@ -256,7 +270,7 @@ function stripJsCommentsKeepAnnotations(js) {
       const nl = js.indexOf('\n', i + 2);
       const end = nl === -1 ? js.length : nl;
       const comment = js.slice(i, end);
-      out += /@clamp-on-input-ok/i.test(comment) ? comment : ' ';
+      out += JS_OPT_OUT_RE.test(comment) ? comment : ' ';
       i = end - 1;
       continue;
     }
@@ -264,7 +278,7 @@ function stripJsCommentsKeepAnnotations(js) {
       const close = js.indexOf('*/', i + 2);
       const end = close === -1 ? js.length : close + 2;
       const comment = js.slice(i, end);
-      out += /@clamp-on-input-ok/i.test(comment) ? comment : ' ';
+      out += JS_OPT_OUT_RE.test(comment) ? comment : ' ';
       i = end - 1;
       continue;
     }
@@ -325,13 +339,13 @@ function extractInputEventHandlers(rawJs) {
   const js = stripJsCommentsKeepAnnotations(rawJs);
   const handlers = [];
   const bindingPatterns = [
-    /(?:([A-Za-z_$][\w$]*)\s*\.\s*)?addEventListener\s*\(\s*['"]input['"]\s*,\s*/g,
-    /([A-Za-z_$][\w$]*)\s*\.\s*oninput\s*=\s*/g,
+    /(?:((?:[A-Za-z_$][\w$]*\s*\.\s*)*[A-Za-z_$][\w$]*)\s*\.\s*)?addEventListener\s*\(\s*['"]input['"]\s*,\s*/g,
+    /((?:[A-Za-z_$][\w$]*\s*\.\s*)*[A-Za-z_$][\w$]*)\s*\.\s*oninput\s*=\s*/g,
   ];
 
   for (const re of bindingPatterns) {
     for (const m of js.matchAll(re)) {
-      const receiver = m[1] || '';
+      const receiver = (m[1] || '').replace(/\s*\.\s*/g, '.');
       const after = js.slice((m.index ?? 0) + m[0].length);
       const fnMatch = after.match(
         /^(?:async\s+)?(?:function(?:\s+[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)?[^)]*\)\s*|(?:\(\s*([A-Za-z_$][\w$]*)?[^)]*\)|([A-Za-z_$][\w$]*))\s*=>\s*)/,
@@ -361,6 +375,38 @@ function extractInputEventHandlers(rawJs) {
     }
   }
   return handlers;
+}
+
+function extractJsFunctionBodies(rawJs) {
+  const js = stripJsCommentsKeepAnnotations(rawJs);
+  const out = [];
+  const seen = new Set();
+
+  const patterns = [
+    { re: /\bfunction\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/g, nameIdx: 1 },
+    {
+      re: /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\s*\([^)]*\)|(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)\s*\{/g,
+      nameIdx: 1,
+    },
+    {
+      re: /addEventListener\s*\(\s*['"]([a-zA-Z]+)['"]\s*,\s*(?:async\s+)?(?:function(?:\s+[A-Za-z_$][\w$]*)?\s*\([^)]*\)|(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)\s*\{/g,
+      nameIdx: 1,
+      prefix: 'on:',
+    },
+  ];
+
+  for (const { re, nameIdx, prefix } of patterns) {
+    for (const m of js.matchAll(re)) {
+      const braceIdx = (m.index ?? 0) + m[0].length - 1;
+      if (seen.has(braceIdx)) continue;
+      seen.add(braceIdx);
+      const sliced = extractBalancedSlice(js, braceIdx, '{', '}');
+      if (sliced) {
+        out.push({ name: `${prefix || ''}${m[nameIdx] || 'anonymous'}`, body: sliced.body });
+      }
+    }
+  }
+  return out;
 }
 
 function extractMaxWidthFromContext(context) {
@@ -409,23 +455,10 @@ function isMediaDarkRootSelector(sel) {
   return /^(?::root|html)(?::not\([^)]*\)|\[[^\]]*\]|\.[a-z0-9_-]+)*$/i.test(trimmed);
 }
 
-async function main() {
-  const argv = process.argv.slice(2);
-  const strictNoOvershoot = argv.includes('--strict-no-overshoot');
-  const file = argv.find((a) => !a.startsWith('-'));
-  if (!file || argv.includes('-h') || argv.includes('--help')) {
-    console.log('用法：node scripts/lint-ui.mjs <file.html|file.css> [--strict-no-overshoot]');
-    process.exit(file ? 0 : 2);
-  }
+// ==================== 模块化检查组（按逻辑域拆解，单一 ctx 管线执行） ====================
 
-  const raw = await readFile(file, 'utf8');
-  const { isHtml, css, html, js } = extractParts(raw, file);
-  const cleanCss = stripCssComments(css);
-  const blocks = parseRuleBlocks(css);
-
-  const fails = [];
-  const warns = [];
-  const passes = [];
+function checkTypographyAndCoreMotion(ctx) {
+  const { cleanCss, blocks, html, js, passes, warns, fails } = ctx;
 
   // 1. 字号 Token 与半像素检查（兼容省略末尾分号，同时校验 --fs-* 定义内的半像素）
   const stripImp = (v) => v.trim().replace(/\s*!important\s*$/i, '').trim();
@@ -467,6 +500,65 @@ async function main() {
     fails.push(`发现 ${inlineFsMatches.length} 处内联 style="...font-size:..."（绕开了 CSS 字号变量），请改为 CSS class。`);
   } else {
     passes.push('无内联 style font-size 绕开变量');
+  }
+
+  // 1b. 核心正文/按钮/输入框/表格/代码区 < 12px 过密字号下限拦截（解析 --fs-* 变量）
+  if (!/@micro-text-ok/i.test(ctx.css)) {
+    const fsTokenPx = new Map();
+    for (const blk of blocks) {
+      if (blk.context.length > 0) continue;
+      const sels = splitSelectorList(stripCssComments(blk.selector));
+      if (!sels.some((s) => isPureRootSelector(s))) continue;
+      for (const rawDecl of blk.decls) {
+        const decl = stripCssComments(rawDecl).trim();
+        const m = decl.match(/^(--(?:fs|text|font-size)-[\w-]+)\s*:\s*([^;]+)$/i);
+        if (!m) continue;
+        const px = parseLengthPx(m[2]);
+        if (px !== null) fsTokenPx.set(m[1], px);
+      }
+    }
+    const resolveFontPx = (rawVal) => {
+      const cleaned = stripImp(rawVal);
+      const lit = parseLengthPx(cleaned);
+      if (lit !== null) return lit;
+      const vmRef = cleaned.match(/^var\(\s*(--[\w-]+)(?:\s*,\s*([^)]+))?\s*\)$/i);
+      if (vmRef) {
+        if (fsTokenPx.has(vmRef[1])) return fsTokenPx.get(vmRef[1]);
+        if (vmRef[2]) return parseLengthPx(vmRef[2]);
+      }
+      return null;
+    };
+    const CORE_READABLE_SEL_RE =
+      /(?:^|[\s,>+~])(?:html|body|p|td|pre|button|input|select|textarea|\.(?:btn|control|search-input|code-cell|code-scroll|faq-body|narration-body|check-title|check-label|check-hint|dialog-note))(?:$|[\s,:.[>+~])/i;
+    const MICRO_ALLOWED_SEL_RE =
+      /\.(?:kicker|eyebrow|unit|badge|tag|pill|meta|ln-cell|caption|label|sub|hint|count|cap|bounds|ver|kbd|footer)/i;
+
+    const microFontHits = [];
+    for (const blk of blocks) {
+      if (blk.context.some((c) => /@media/i.test(c))) continue;
+      const rawSel = blk.selector;
+      if (/@micro-text-ok/i.test(rawSel)) continue;
+      const dm = getDeclMap(blk);
+      const fsDecl = dm.get('font-size');
+      if (!fsDecl || /@micro-text-ok/i.test(fsDecl.raw)) continue;
+      const px = resolveFontPx(fsDecl.val);
+      if (px === null || px >= 12) continue;
+      for (const s of splitSelectorList(stripCssComments(rawSel))) {
+        const st = s.trim();
+        if (!st || /::(?:before|after)\b/i.test(st)) continue;
+        if (CORE_READABLE_SEL_RE.test(st) && !MICRO_ALLOWED_SEL_RE.test(st)) {
+          microFontHits.push(`${st} (${px}px)`);
+        }
+      }
+    }
+    const uniqMicro = [...new Set(microFontHits)];
+    if (uniqMicro.length >= 3) {
+      fails.push(`核心正文/按钮/输入框/代码区大面积使用 < 12px 过密字号（${uniqMicro.length} 处：${uniqMicro.slice(0, 5).join('；')}）：常规交互与阅读区建议 >= 12–14px，仅辅助角标/表头元信息可用 11px（特殊场景可加 /* @micro-text-ok */）。`);
+    } else if (uniqMicro.length > 0) {
+      warns.push(`检测到 ${uniqMicro.length} 处常规控件/正文使用 < 12px 字号（${uniqMicro.join('；')}），建议提升至 >= 12px。`);
+    } else {
+      passes.push('正文与核心交互控件无 < 12px 过密字号');
+    }
   }
 
   // 2. 禁止 transition: all（限定 [^;{}]* 防止省略尾分号时跨规则误报）
@@ -514,6 +606,10 @@ async function main() {
   if (zhongsongUnsafe.length > 0) {
     warns.push(`字体栈将单字重 STZhongsong/华文中宋 置于多字重衬线体之前（${zhongsongUnsafe.slice(0, 3).join('；')}）：Windows 粗体会触发合成假粗体，请将其置于 Noto Serif SC / Source Han Serif SC / Songti SC 之后作为降级回退。`);
   }
+}
+
+function checkA11yScrollAndEmoji(ctx) {
+  const { isHtml, cleanCss, blocks, html, js, passes, warns, fails } = ctx;
 
   // 5. 无障碍与减动效底线
   if (!/:focus-visible\b/.test(cleanCss)) {
@@ -578,6 +674,10 @@ async function main() {
       passes.push('UI 控件无彩色 Emoji');
     }
   }
+}
+
+function checkDarkThemeAndTokens(ctx) {
+  const { isHtml, css, cleanCss, blocks, html, strictNoOvershoot, passes, warns, fails } = ctx;
 
   // 8. 暗色模式防穿帮检查（锚定根跳过，同时检查硬编码 background 与 color，兼容 CSS4 空格 rgb()）
   const hasDarkTheme =
@@ -869,6 +969,10 @@ async function main() {
       warns.push(`深色表头/按钮悬停变暗（${darkHoverWarnings.slice(0, 3).join('；')}），建议悬停提亮至更高层级表面。`);
     }
   }
+}
+
+function checkInlineAndResponsive(ctx) {
+  const { isHtml, blocks, html, js, passes, warns, fails } = ctx;
 
   // 12. 行内文本 white-space: nowrap 溢出与盒模型切换检查
   const inlineNowrapHits = [];
@@ -982,7 +1086,7 @@ async function main() {
     warns.push(`检测到表格表头在 @container (${Math.max(...containerTheadMax)}px) 内隐藏，而替代排序栏仅在 @media (${Math.max(...mediaSortBarMax)}px) 内显现：含侧栏的桌面中间视口可能出现排序控件真空，建议统一用 @container 或同步计算断点。`);
   }
 
-  // 13c) 宽幅 SVG 窄屏字号可读性（375px 视口等效字号 >= 9.5px）
+  // 13c) 宽幅 SVG 真实渲染等效字号可读性（含内部 <g id> 的 JS 动态注入文本，按 minFont * (渲染宽 / viewBox宽) >= 9.5px）
   if (isHtml) {
     const svgSmallFontFails = [];
     for (const m of html.matchAll(/<svg\b([^>]*)>([\s\S]*?)<\/svg>/gi)) {
@@ -991,49 +1095,81 @@ async function main() {
       const vbMatch = attrs.match(/viewBox=["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
       if (!vbMatch) continue;
       const vbW = Number.parseFloat(vbMatch[1]);
-      if (vbW < 500) continue;
+      if (vbW < 400) continue;
       const idMatch = attrs.match(/\bid=["']([^"']+)["']/i);
       const classMatch = attrs.match(/\bclass=["']([^"']+)["']/i);
       const classes = classMatch ? classMatch[1].trim().split(/\s+/) : [];
-      // 在自身内联或 JS 注入文本中收集字号
-      let textSources = inner;
-      if (idMatch && js) {
-        const idRe = new RegExp(`(?:getElementById\\(['"]${escapeRegExp(idMatch[1])}['"]\\)|${escapeRegExp(idMatch[1])})[\\s\\S]{0,1200}innerHTML\\s*=`, 'i');
-        if (idRe.test(js)) textSources += '\n' + js;
+
+      // 收集自身及内部所有带 id 子容器（如 #nodesLayer / #topoNodes / #rpcLayer）在 JS 中注入的 <text> 字号
+      const targetIds = [];
+      if (idMatch) targetIds.push(idMatch[1]);
+      for (const childIdM of inner.matchAll(/\bid=["']([^"']+)["']/gi)) {
+        targetIds.push(childIdM[1]);
       }
-      if (!/<text\b/i.test(textSources)) continue;
-      const fontSizes = [...textSources.matchAll(/<text\b[^>]*font-size=["']?([\d.]+)(?:px)?["']?/gi)].map((fm) => Number.parseFloat(fm[1]));
+
+      const fontSizes = [...inner.matchAll(/<text\b[^>]*font-size=["']?([\d.]+)(?:px)?["']?/gi)].map((fm) =>
+        Number.parseFloat(fm[1]),
+      );
+      let hasSvgText = /<text\b/i.test(inner);
+      if (js && targetIds.length > 0) {
+        for (const fn of ctx.jsFunctions) {
+          const writesTarget = targetIds.some(
+            (tid) =>
+              new RegExp(`['"]${escapeRegExp(tid)}['"]`).test(fn.body) ||
+              new RegExp(`\\b${escapeRegExp(tid)}\\b`).test(fn.body),
+          );
+          if (!writesTarget) continue;
+          if (/<text\b|createElementNS\([^)]*svg/i.test(fn.body)) {
+            const matchesText = [...fn.body.matchAll(/<text\b[^>]*font-size=["']?([\d.]+)(?:px)?["']?/gi)];
+            const matchesAttr = [...fn.body.matchAll(/['"]font-size['"]\s*[,:]\s*['"]?([\d.]+)(?:px)?['"]?/gi)];
+            if (matchesText.length > 0 || matchesAttr.length > 0) {
+              hasSvgText = true;
+              for (const fm of matchesText) fontSizes.push(Number.parseFloat(fm[1]));
+              for (const fm of matchesAttr) fontSizes.push(Number.parseFloat(fm[1]));
+            }
+          }
+        }
+      }
+      if (!hasSvgText) continue;
       const minFont = fontSizes.length > 0 ? Math.min(...fontSizes) : 12;
 
-      // 检查 CSS 是否 width: 100% 且无足够 min-width 保护
+      // 计算窄屏最窄实际渲染宽：若声明了 min-width / 固定 width 按该值，否则按 375px 视口下 343px
       let scalesFullWidth = false;
-      let hasMinWidthProtection = false;
+      let effectiveMinRenderW = null;
       const selMatchRe = new RegExp(`(?:^|[\\s,])(?:svg${idMatch ? `|#${escapeRegExp(idMatch[1])}` : ''}${classes.map((c) => `|\\.${escapeRegExp(c)}`).join('')})(?:$|[\\s,])`, 'i');
       for (const blk of blocks) {
         if (!selMatchRe.test(stripCssComments(blk.selector))) continue;
         const dm = getDeclMap(blk);
         if (/^100%$/i.test(dm.get('width')?.val || '')) scalesFullWidth = true;
         const mw = parseLengthPx(dm.get('min-width')?.val || dm.get('min-inline-size')?.val);
-        if (mw !== null && (minFont * mw) / vbW >= 9.5) hasMinWidthProtection = true;
+        if (mw !== null) {
+          effectiveMinRenderW = effectiveMinRenderW === null ? mw : Math.min(effectiveMinRenderW, mw);
+        }
         const explicitW = parseLengthPx(dm.get('width')?.val);
-        if (explicitW !== null && (minFont * explicitW) / vbW >= 9.5) hasMinWidthProtection = true;
+        if (explicitW !== null) {
+          effectiveMinRenderW = effectiveMinRenderW === null ? explicitW : Math.min(effectiveMinRenderW, explicitW);
+        }
       }
-      if (scalesFullWidth && !hasMinWidthProtection) {
-        const equiv = (minFont * 343) / vbW;
+      if (scalesFullWidth || effectiveMinRenderW !== null) {
+        const renderW = effectiveMinRenderW !== null ? effectiveMinRenderW : 343;
+        const equiv = (minFont * renderW) / vbW;
         if (equiv < 9.5) {
-          svgSmallFontFails.push(`${idMatch ? `#${idMatch[1]}` : 'svg'} (viewBox 宽 ${vbW}, 最小字号 ${minFont}px → 375px 下等效 ${equiv.toFixed(1)}px)`);
+          svgSmallFontFails.push(
+            `${idMatch ? `#${idMatch[1]}` : 'svg'} (viewBox 宽 ${vbW}, 最小字号 ${minFont}px, 最窄渲染宽 ${renderW}px → 等效 ${equiv.toFixed(1)}px)`,
+          );
         }
       }
     }
     if (svgSmallFontFails.length > 0) {
-      fails.push(`宽幅 SVG 窄屏字号过小（${svgSmallFontFails.join('；')}）：请设置 min-width 配合横向滚动容器，或为窄屏重绘 SVG，确保等效字号 >= 9.5px。`);
+      fails.push(`宽幅 SVG 窄屏字号过小（${svgSmallFontFails.join('；')}）：请提高 SVG 内 font-size 或加大 min-width，确保 minFont × (渲染宽 / viewBox宽) >= 9.5px。`);
     } else {
       passes.push('宽幅 SVG 窄屏等效字号可读');
     }
   }
 
-  // 13d) 移动端触控热区 & 桌面端裸 checkbox
-  const INTERACTIVE_UI_RE = /(?:^|[\s,])(?:\.(?:[\w-]*btn[\w-]*|filter-chip|matrix-cell|mobile-sort-chip|view-tab|code-tab|nav-link|toc-dialog-link)|summary|button)(?:$|[\s,:.[])/i;
+  // 13d) 移动端触控热区（涵盖 button/chip/tab + <input type="range"> 与 <input type="number">）& 桌面端裸 checkbox
+  const INTERACTIVE_UI_RE =
+    /(?:^|[\s,])(?:\.(?:[\w-]*btn[\w-]*|filter-chip|domain-chip|preset-chip|matrix-cell|mobile-sort-chip|view-tab|code-tab|nav-link|toc-dialog-link|slider-range|slider-num)|summary|button|input\[type=["']?(?:range|number)["']?\])(?:$|[\s,:.[])/i;
   const mobileTouchFails = [];
   const mobileTouchWarns = [];
   const mobileOverridden = new Set();
@@ -1068,6 +1204,45 @@ async function main() {
       }
     }
   }
+  // 额外检查 HTML 中实际存在的 <input type="range"> 与 <input type="number"> 在移动端是否具备 >= 36px 热区
+  if (isHtml) {
+    const tallInputSels = [];
+    for (const blk of blocks) {
+      const mMax = extractMaxWidthFromContext(blk.context);
+      const isGlobalOrMobile = blk.context.length === 0 || (mMax !== null && mMax <= 860);
+      if (!isGlobalOrMobile) continue;
+      const dm = getDeclMap(blk);
+      const mh = parseLengthPx(dm.get('min-height')?.val || dm.get('height')?.val);
+      if (mh !== null && mh >= 36) {
+        tallInputSels.push(...splitSelectorList(stripCssComments(blk.selector)));
+      }
+    }
+    const checkInputTouch = (typeName) => {
+      const re = new RegExp(`<input\\b[^>]*type=["']?${typeName}["']?[^>]*>`, 'gi');
+      const matches = [...html.matchAll(re)];
+      if (matches.length === 0) return;
+      let covered = false;
+      for (const m of matches) {
+        const clsM = m[0].match(/\bclass=["']([^"']+)["']/i);
+        const idM = m[0].match(/\bid=["']([^"']+)["']/i);
+        const classes = clsM ? clsM[1].trim().split(/\s+/) : [];
+        const matchTokens = [
+          new RegExp(`(?:^|[\\s>+~])input(?:\\[type=["']?${typeName}["']?\\])?(?:$|[\\s:+~>])`, 'i'),
+          ...classes.map((c) => new RegExp(`\\.${escapeRegExp(c)}(?![\\w-])`)),
+          ...(idM ? [new RegExp(`#${escapeRegExp(idM[1])}(?![\\w-])`)] : []),
+        ];
+        if (tallInputSels.some((sel) => matchTokens.some((rx) => rx.test(sel)))) {
+          covered = true;
+          break;
+        }
+      }
+      if (!covered) {
+        mobileTouchWarns.push(`input[type="${typeName}"] 在移动端断点未设置 >= 36px 触控热区`);
+      }
+    };
+    checkInputTouch('range');
+    checkInputTouch('number');
+  }
   if (mobileTouchFails.length > 0) {
     fails.push(`移动端触控热区不足 36px（${[...new Set(mobileTouchFails)].slice(0, 4).join('；')}）。`);
   } else {
@@ -1075,6 +1250,144 @@ async function main() {
   }
   if (mobileTouchWarns.length > 0) {
     warns.push(`小屏触控热区偏紧凑或未随断点放大（${[...new Set(mobileTouchWarns)].slice(0, 4).join('；')}），移动端建议 >= 44px。`);
+  }
+
+  // 13e) 手机断点藏图标误伤纯图标按钮拦截（如 .topbar-actions .icon { display: none } 误伤 #themeToggle）
+  if (isHtml && !/@icon-hide-ok/i.test(ctx.css)) {
+    const calcSpec = (sel) => {
+      const s = stripBracketsAndParens(sel.replace(/::[\w-]+/g, ''));
+      const ids = (sel.match(/#[\w-]+/g) || []).length;
+      const clsAttr = (sel.match(/\.[\w-]+|\[[^\]]+\]|:(?!not\(|is\(|where\()[\w-]+/g) || []).length;
+      const tags = (s.match(/(?:^|[\s>+~])[a-z][a-z0-9-]*/gi) || []).length;
+      return ids * 10000 + clsAttr * 100 + tags;
+    };
+
+    // 扫描 HTML 中所有无可见文字的纯图标按钮，同时提取其父容器类与内部 <svg> 类
+    const pureIconButtons = [];
+    const btnRe = /<button\b([^>]*)>([\s\S]*?)<\/button>/gi;
+    for (const bm of html.matchAll(btnRe)) {
+      const attrs = bm[1];
+      const inner = bm[2];
+      if (!/<svg\b/i.test(inner)) continue;
+      const visibleText = inner
+        .replace(/<svg\b[\s\S]*?<\/svg>/gi, '')
+        .replace(/<[^>]*\bclass=["'][^"']*(?:visually-hidden|sr-only)[^"']*["'][^>]*>[\s\S]*?<\/[^>]+>/gi, '')
+        .replace(/<[^>]+>/g, '')
+        .trim();
+      if (visibleText.length > 0) continue;
+
+      const idM = attrs.match(/\bid=["']([^"']+)["']/i);
+      const clsM = attrs.match(/\bclass=["']([^"']+)["']/i);
+      const btnClasses = clsM ? clsM[1].trim().split(/\s+/).filter(Boolean) : [];
+      const svgClasses = new Set();
+      for (const sm of inner.matchAll(/<svg\b([^>]*)>/gi)) {
+        const scM = sm[1].match(/\bclass=["']([^"']+)["']/i);
+        if (scM) scM[1].trim().split(/\s+/).filter(Boolean).forEach((c) => svgClasses.add(c));
+      }
+
+      // 向上回溯最近的开放祖先标签提取容器 class（如 topbar-actions / header / nav）
+      const before = html.slice(Math.max(0, (bm.index ?? 0) - 1600), bm.index ?? 0);
+      const ancestorClasses = new Set();
+      const openStack = [];
+      for (const tm of before.matchAll(/<(\/?)([a-z][a-z0-9-]*)\b([^>]*)>/gi)) {
+        const isClose = tm[1] === '/';
+        const tag = tm[2].toLowerCase();
+        if (/^(?:input|br|hr|img|meta|link|path|circle|rect|line|polygon)$/i.test(tag)) continue;
+        if (isClose) {
+          for (let k = openStack.length - 1; k >= 0; k -= 1) {
+            if (openStack[k].tag === tag) {
+              openStack.splice(k, 1);
+              break;
+            }
+          }
+        } else if (!/\/\s*$/.test(tm[3])) {
+          const acM = tm[3].match(/\bclass=["']([^"']+)["']/i);
+          openStack.push({ tag, classes: acM ? acM[1].trim().split(/\s+/).filter(Boolean) : [] });
+        }
+      }
+      for (const anc of openStack) anc.classes.forEach((c) => ancestorClasses.add(c));
+
+      pureIconButtons.push({
+        label: idM ? `#${idM[1]}` : (btnClasses[0] ? `.${btnClasses[0]}` : '<button>'),
+        id: idM ? idM[1] : null,
+        btnClasses,
+        svgClasses: [...svgClasses],
+        ancestorClasses: [...ancestorClasses],
+      });
+    }
+
+    if (pureIconButtons.length > 0) {
+      const hiddenIconHits = [];
+      const selectorTargetsBtnSvg = (sel, btn) => {
+        const s = sel.trim();
+        if (/:not\(\s*(?:\.btn-icon|#[\w-]+)\s*\)/i.test(s)) {
+          if (btn.btnClasses.some((c) => s.includes(`:not(.${c})`)) || (btn.id && s.includes(`:not(#${btn.id})`))) {
+            return false;
+          }
+        }
+        const parts = s.split(/\s*[>+~]\s*|\s+/).filter(Boolean);
+        if (parts.length === 0) return false;
+        const last = parts[parts.length - 1];
+        const targetsSvg =
+          /^svg\b/i.test(last) ||
+          btn.svgClasses.some((c) => new RegExp(`\\.${escapeRegExp(c)}(?![\\w-])`).test(last));
+        if (!targetsSvg) return false;
+        if (parts.length === 1) return true;
+        const ancestorsPart = parts.slice(0, -1);
+        return ancestorsPart.every((part) => {
+          const clsMatches = [...part.matchAll(/\.([\w-]+)/g)].map((x) => x[1]);
+          const idMatches = [...part.matchAll(/#([\w-]+)/g)].map((x) => x[1]);
+          if (idMatches.length > 0 && (!btn.id || !idMatches.includes(btn.id))) return false;
+          if (clsMatches.length > 0) {
+            const allCtx = new Set([...btn.btnClasses, ...btn.ancestorClasses]);
+            return clsMatches.every((c) => allCtx.has(c));
+          }
+          return /^(?:header|nav|div|section|aside|main|button|body|html)$/i.test(part.replace(/:[\w-]+/g, ''));
+        });
+      };
+
+      for (const blk of blocks) {
+        const mMax = extractMaxWidthFromContext(blk.context);
+        if (mMax === null || mMax > 860) continue;
+        if (/@icon-hide-ok/i.test(blk.selector)) continue;
+        const dm = getDeclMap(blk);
+        const disp = dm.get('display');
+        const wPx = parseLengthPx(dm.get('width')?.val);
+        const hPx = parseLengthPx(dm.get('height')?.val);
+        const hides = (disp && /^none(?:\s*!important)?$/i.test(disp.val) && !/@icon-hide-ok/i.test(disp.raw)) || wPx === 0 || hPx === 0;
+        if (!hides) continue;
+
+        for (const sel of splitSelectorList(stripCssComments(blk.selector))) {
+          const hideSpec = calcSpec(sel);
+          for (const btn of pureIconButtons) {
+            if (!selectorTargetsBtnSvg(sel, btn)) continue;
+            // 检查是否对浅色（无 data-theme="dark"）与深色都存在更高特异度的显式 display 恢复规则
+            const hasLightRestore = blocks.some((other) => {
+              const odm = getDeclMap(other);
+              const od = odm.get('display')?.val || '';
+              if (!/^(?:block|inline-block|inline|flex|grid)(?:\s*!important)?$/i.test(od)) return false;
+              const oSels = splitSelectorList(stripCssComments(other.selector));
+              return oSels.some((os) => {
+                if (/\[data-theme=["']?dark["']?\]|\.dark(?![\w-])/i.test(os)) return false;
+                if (!selectorTargetsBtnSvg(os, btn)) return false;
+                const oSpec = calcSpec(os);
+                const oMax = extractMaxWidthFromContext(other.context);
+                return oSpec > hideSpec || (oSpec === hideSpec && oMax !== null && oMax <= mMax);
+              });
+            });
+            if (!hasLightRestore) {
+              hiddenIconHits.push(`@media(<= ${mMax}px) ${sel} 误隐藏纯图标按钮 ${btn.label} 的内部 <svg>`);
+            }
+          }
+        }
+      }
+
+      if (hiddenIconHits.length > 0) {
+        fails.push(`手机断点藏图标误伤纯图标按钮（${[...new Set(hiddenIconHits)].slice(0, 3).join('；')}）：纯图标按钮失去内部 SVG 后会变成空方块，请加 :not(.btn-icon) 或改用专属文字按钮图标类（确需隐藏可加 /* @icon-hide-ok */）。`);
+      } else {
+        passes.push('手机断点未误伤纯图标按钮内部 <svg>');
+      }
+    }
   }
 
   // 裸 checkbox 检查（未包裹在 <label> 内且小于 24px）
@@ -1151,8 +1464,10 @@ async function main() {
       passes.push('aria-current="true" 激活态样式同步完整');
     }
   }
+}
 
-  // ==================== 新增门禁（交互零位移 & 受控输入防抢焦点） ====================
+function checkInteractionStability(ctx) {
+  const { isHtml, css, blocks, html, js, inputHandlers, jsFunctions, passes, warns, fails } = ctx;
 
   // 15. 交互表格缺失 table-layout: fixed 检查
   const INTERACTIVE_TABLE_MARKUP_RE =
@@ -1343,7 +1658,6 @@ async function main() {
 
   // 17. input 事件内反向覆写输入框 value 做 Math.max clamp（防抢输入）
   if (isHtml && js) {
-    const inputHandlers = extractInputEventHandlers(js);
     const clampHijacks = [];
     const CONTAINER_RECEIVER_RE = /^(?:document|window|body|form|panel|inspector|sidebar|main|container|root|app|shell|wrapper)/i;
 
@@ -1400,7 +1714,1123 @@ async function main() {
     }
   }
 
-  // 输出报告
+  // 19. 数值输入框判空防误触发 0（禁止在 input 事件中对未判空字符串直接调用 Number() / 一元 +）
+  if (isHtml && js) {
+    const rangeInputIds = new Set();
+    for (const im of html.matchAll(/<input\b([^>]*)>/gi)) {
+      if (/\btype\s*=\s*["']?range["']?/i.test(im[1])) {
+        const idm = im[1].match(/\bid\s*=\s*["']([^"']+)["']/i);
+        if (idm) rangeInputIds.add(idm[1]);
+      }
+    }
+    const isRangeIdent = (expr) => {
+      if (!expr) return false;
+      const last = expr.split('.').pop().trim();
+      return /(?:range|slider)/i.test(last) || rangeInputIds.has(last);
+    };
+    const hasEmptyGuardFor = (body, expr) => {
+      const e = escapeRegExp(expr.trim());
+      return [
+        new RegExp(`${e}\\s*(?:\\.\\s*trim\\s*\\(\\s*\\)\\s*)?(?:===?|!==?)\\s*['"]['"]`),
+        new RegExp(`['"]['"]\\s*(?:===?|!==?)\\s*${e}(?:\\s*\\.\\s*trim\\s*\\(\\s*\\))?`),
+        new RegExp(`${e}\\s*(?:\\.\\s*trim\\s*\\(\\s*\\)\\s*)?\\.\\s*length\\s*(?:===?\\s*0|!==?\\s*0|>\\s*0|<\\s*1)`),
+        new RegExp(`(?<![A-Za-z0-9_$.])!\\s*${e}(?:\\s*\\.\\s*trim\\s*\\(\\s*\\))?(?![A-Za-z0-9_$.])`),
+      ].some((re) => re.test(body));
+    };
+
+    const emptyNumberFails = [];
+    let checkedNumericInputHandlers = 0;
+
+    for (const h of inputHandlers) {
+      if (/@empty-number-ok/i.test(h.body)) continue;
+      if (isRangeIdent(h.receiver)) continue;
+
+      // 收集本处理函数内从非 range 输入框 .value 派生的字符串局部变量
+      const valVars = new Map();
+      for (const vm of h.body.matchAll(
+        /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$.]*)\.value(?:\s*\.\s*trim\s*\(\s*\))?/g,
+      )) {
+        const varName = vm[1];
+        const owner = vm[2];
+        if (!isRangeIdent(owner)) {
+          valVars.set(varName, `${owner}.value`);
+        }
+      }
+
+      let foundNumParse = false;
+      let hasUnguarded = false;
+
+      // 形式 A：直接 Number(owner.value[.trim()]) 或一元 +owner.value[.trim()]
+      const directPatterns = [
+        /\bNumber\s*\(\s*([A-Za-z_$][\w$.]*)\.value(?:\s*\.\s*trim\s*\(\s*\))?\s*\)/g,
+        /(?:^|[=(?:,;!&|[\n])\s*\+\s*([A-Za-z_$][\w$.]*)\.value(?:\s*\.\s*trim\s*\(\s*\))?(?![A-Za-z0-9_$.])/g,
+      ];
+      for (const re of directPatterns) {
+        for (const dm of h.body.matchAll(re)) {
+          const owner = dm[1];
+          if (isRangeIdent(owner)) continue;
+          foundNumParse = true;
+          const valExpr = `${owner}.value`;
+          if (!hasEmptyGuardFor(h.body, valExpr)) {
+            hasUnguarded = true;
+          }
+        }
+      }
+
+      // 形式 B：Number(localVar[.trim()]) 或一元 +localVar
+      if (valVars.size > 0) {
+        for (const [varName, srcExpr] of valVars.entries()) {
+          const vEsc = escapeRegExp(varName);
+          const varParseRe = new RegExp(
+            `(?:\\bNumber\\s*\\(\\s*${vEsc}(?:\\s*\\.\\s*trim\\s*\\(\\s*\\))?\\s*\\)|(?:^|[=(?:,;!&|[\\n])\\s*\\+\\s*${vEsc}(?:\\s*\\.\\s*trim\\s*\\(\\s*\\))?(?![A-Za-z0-9_$.]))`,
+          );
+          if (varParseRe.test(h.body)) {
+            foundNumParse = true;
+            if (!hasEmptyGuardFor(h.body, varName) && !hasEmptyGuardFor(h.body, srcExpr)) {
+              hasUnguarded = true;
+            }
+          }
+        }
+      }
+
+      if (foundNumParse) {
+        checkedNumericInputHandlers += 1;
+        if (hasUnguarded) {
+          emptyNumberFails.push(h.receiver ? `${h.receiver} input 监听` : 'input 事件监听');
+        }
+      }
+    }
+
+    if (emptyNumberFails.length > 0) {
+      fails.push(
+        `检测到 ${emptyNumberFails.length} 处 input 事件未判空直接对输入框值调用 Number() / 一元 +（${[...new Set(emptyNumberFails)].slice(0, 4).join('；')}）：用户清空重输时 Number("") 会被误判为 0 并触发状态/筛选跳变，请先校验 value.trim() !== ''（特殊场景可加 /* @empty-number-ok */）。`,
+      );
+    } else if (checkedNumericInputHandlers > 0) {
+      passes.push(`input 事件数值解析前均已判空防误触发 0（共检查 ${checkedNumericInputHandlers} 处）`);
+    }
+  }
+
+  // 20. 声明了 CSS transition 的 SVG 指示节点禁止用 innerHTML = '' / replaceChildren() 全量销毁重建
+  if (isHtml && js) {
+    const transitionedClasses = new Set();
+    for (const blk of blocks) {
+      if (blk.context.some((c) => /prefers-reduced-motion\s*:\s*reduce/i.test(c))) continue;
+      const dm = getDeclMap(blk);
+      const tr = dm.get('transition')?.val || '';
+      const tp = dm.get('transition-property')?.val || '';
+      const hasActiveTransition =
+        (tr && !/^(?:none|inherit|initial|unset)(?:\s*!important)?$/i.test(tr) && !/\b0m?s\b/.test(tr)) ||
+        (tp && !/^(?:none|inherit|initial|unset)(?:\s*!important)?$/i.test(tp));
+      if (!hasActiveTransition) continue;
+      const sel = stripCssComments(blk.selector).trim();
+      for (const s of splitSelectorList(sel)) {
+        if (/::(?:before|after)\b/i.test(s)) continue;
+        for (const cm of s.matchAll(/\.([A-Za-z_-][\w-]*)/g)) {
+          transitionedClasses.add(cm[1]);
+        }
+      }
+    }
+
+    if (transitionedClasses.size > 0) {
+      const fns = jsFunctions;
+      const svgRebuildFails = [];
+
+      for (const fn of fns) {
+        if (/@svg-rebuild-ok/i.test(fn.body)) continue;
+        const clearTargets = new Set();
+        let hasAnonClear = false;
+        for (const cm of fn.body.matchAll(
+          /([A-Za-z_$][\w$.]*)\s*\.\s*(?:innerHTML\s*=\s*(?:['"`]\s*['"`])|replaceChildren\s*\(\s*\))/g,
+        )) {
+          clearTargets.add(cm[1]);
+        }
+        if (/\)\s*\.\s*(?:innerHTML\s*=\s*(?:['"`]\s*['"`])|replaceChildren\s*\(\s*\))/.test(fn.body)) {
+          hasAnonClear = true;
+        }
+        const hasTemplateOverwrite = /(?:[A-Za-z_$][\w$.]*|\))\s*\.\s*innerHTML\s*=\s*(?!['"`]\s*['"`])/.test(fn.body);
+        if (clearTargets.size === 0 && !hasAnonClear && !hasTemplateOverwrite) continue;
+
+        const hasSvgDomCreate = /(?:createElementNS\s*\(\s*['"]http:\/\/www\.w3\.org\/2000\/svg['"]|\bsvgEl\s*\()/i.test(fn.body);
+        for (const cls of transitionedClasses) {
+          const cEsc = escapeRegExp(cls);
+          // 方式 1：模板字符串直接注入带过渡类的 SVG 元素
+          const svgMarkupMatch =
+            hasTemplateOverwrite &&
+            new RegExp(`<(?:g|circle|rect|line|path|polygon|polyline|ellipse|text)\\b[^>]*\\bclass\\s*=\\s*["'][^"']*\\b${cEsc}\\b`, 'i').test(fn.body);
+
+          // 方式 2：先清空 SVG 容器（innerHTML = '' / replaceChildren()），再同函数内重建并 append 带过渡类的 SVG 节点
+          let svgDomRebuildMatch = false;
+          if ((clearTargets.size > 0 || hasAnonClear) && hasSvgDomCreate) {
+            const clsAssignRe = new RegExp(
+              `(?:\\bclass\\s*:\\s*['"][^'"]*\\b${cEsc}\\b|setAttribute\\s*\\(\\s*['"]class['"]\\s*,\\s*['"][^'"]*\\b${cEsc}\\b|classList\\.add\\s*\\(\\s*['"]${cEsc}['"])`,
+            );
+            if (clsAssignRe.test(fn.body)) {
+              if (hasAnonClear && /\.\s*(?:appendChild|append)\s*\(/.test(fn.body)) {
+                svgDomRebuildMatch = true;
+              } else {
+                for (const t of clearTargets) {
+                  const tEsc = escapeRegExp(t);
+                  if (new RegExp(`\\b${tEsc}\\s*\\.\\s*(?:appendChild|append)\\s*\\(`).test(fn.body)) {
+                    svgDomRebuildMatch = true;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+
+          if (svgMarkupMatch || svgDomRebuildMatch) {
+            svgRebuildFails.push(`${fn.name}() 中 SVG 过渡节点 .${cls}`);
+          }
+        }
+      }
+
+      if (svgRebuildFails.length > 0) {
+        fails.push(
+          `检测到 ${svgRebuildFails.length} 处带 CSS transition 的 SVG 指示节点被 innerHTML / replaceChildren 全量销毁重建（${[...new Set(svgRebuildFails)].slice(0, 4).join('；')}）：重绘会打断过渡动效，请改为原地更新 transform / 属性（确需重建可加 /* @svg-rebuild-ok */）。`,
+        );
+      } else {
+        passes.push('带 CSS transition 的 SVG 指示节点无 innerHTML 全量销毁重建隐患');
+      }
+    }
+  }
+
+  // 21. 提醒：高频交互列表/芯片容器经 innerHTML 全量重建时的焦点保持（Focus Preservation）
+  if (isHtml && js) {
+    const cleanJs = stripJsCommentsKeepAnnotations(js);
+    if (!/@focus-preserve-ok/i.test(cleanJs)) {
+      const fns = jsFunctions;
+      const rebuildFns = [];
+      const INTERACTIVE_REBUILD_RE =
+        /(?:type\s*=\s*['"]checkbox['"]|<input\b[^>]*type\s*=\s*["']?checkbox|role\s*=\s*["']?switch|aria-pressed|toggle-chip|prio-btns|switch-input)/i;
+
+      for (const fn of fns) {
+        const wipesContainer = /(?:[A-Za-z_$][\w$.]*|\))\s*\.\s*(?:innerHTML\s*=|replaceChildren\s*\()/.test(fn.body);
+        if (!wipesContainer) continue;
+        if (INTERACTIVE_REBUILD_RE.test(fn.body)) {
+          rebuildFns.push(fn.name);
+        }
+      }
+
+      if (rebuildFns.length > 0) {
+        const hasFocusKeyPattern = /data-focus-key|dataset\.focusKey|\bfocusKey\b|\brestoreFocus\b|\bpreserveFocus\b/i.test(cleanJs);
+        const hasActiveElRestore = fns.some(
+          (fn) => /document\.activeElement/.test(fn.body) && /\.focus\s*\(/.test(fn.body),
+        );
+        if (hasFocusKeyPattern || hasActiveElRestore) {
+          passes.push('高频交互列表/芯片容器重建已具备焦点保持机制');
+        } else {
+          warns.push(
+            `检测到高频交互列表/芯片容器（${[...new Set(rebuildFns)].slice(0, 4).join('、')}）经 innerHTML / replaceChildren 全量重建，但未检测到焦点保持逻辑：建议在 render() 前记录当前聚焦节点的稳定标识（如 data-focus-key），重绘后若焦点丢失则恢复到对应新节点（无需恢复可加 /* @focus-preserve-ok */）。`,
+          );
+        }
+      }
+    }
+  }
+
+  // 21b. 提醒：带 CSS transition 的高频 HTML 状态控件被 innerHTML 暴力重建（掐死过渡动画）及可点击控件过渡手感一致性
+  if (isHtml && !/@dom-rebuild-ok/i.test(css) && !/@dom-rebuild-ok/i.test(js)) {
+    const transitionedHtmlControls = new Set();
+    const clickableClasses = new Set();
+    const transitionedAnyClass = new Set();
+    let hasBtnTransition = false;
+
+    const STATE_CTRL_CLASS_RE = /(?:switch|toggle|check-(?:item|card|box|row)|checkbox|chip|seg-btn|svc-row|policy-row|rule-row|list-item|nav-item|file-tab)/i;
+    const SVG_ONLY_CLASS_RE = /^(?:svg-|node-|edge-|topo-|ruler-|cursor-|bar-|ring-|arc-|line-|dot-)/i;
+
+    for (const blk of blocks) {
+      if (blk.context.some((c) => /prefers-reduced-motion\s*:\s*reduce/i.test(c))) continue;
+      const sel = stripCssComments(blk.selector).trim();
+      if (!sel || /^@/.test(sel)) continue;
+      const dm = getDeclMap(blk);
+      const tr = dm.get('transition')?.val || '';
+      const tp = dm.get('transition-property')?.val || '';
+      const hasTr =
+        (tr && !/^(?:none|inherit|initial|unset)(?:\s*!important)?$/i.test(tr) && !/\b0m?s\b/.test(tr)) ||
+        (tp && !/^(?:none|inherit|initial|unset)(?:\s*!important)?$/i.test(tp));
+      const isPointer = /^pointer\b/i.test(dm.get('cursor')?.val || '');
+
+      for (const s of splitSelectorList(sel)) {
+        if (/::(?:before|after)\b|:disabled\b|\[disabled\]/i.test(s)) continue;
+        if (hasTr && /(?:^|[\s>+~])(?:\.btn\b|button\b)/i.test(s)) hasBtnTransition = true;
+        const classes = [...s.matchAll(/\.([A-Za-z_-][\w-]*)/g)].map((m) => m[1]);
+        const targetCls = classes.at(-1);
+        if (!targetCls) continue;
+        if (hasTr) {
+          transitionedAnyClass.add(targetCls);
+          if (STATE_CTRL_CLASS_RE.test(targetCls) && !SVG_ONLY_CLASS_RE.test(targetCls)) {
+            transitionedHtmlControls.add(targetCls);
+          }
+        }
+        if (isPointer && !/(?:disabled|readonly|sr-only)/i.test(targetCls) && !/^(?:is-|has-|active|selected|open|closed)/i.test(targetCls)) {
+          clickableClasses.add(targetCls);
+        }
+      }
+    }
+
+    if (js && transitionedHtmlControls.size > 0) {
+      const htmlRebuildWarns = [];
+      for (const fn of jsFunctions) {
+        if (/@(?:dom-rebuild-ok|svg-rebuild-ok)/i.test(fn.body)) continue;
+        const wipes = /(?:[A-Za-z_$][\w$.]*|\))\s*\.\s*(?:innerHTML\s*=|replaceChildren\s*\()/.test(fn.body);
+        if (!wipes) continue;
+        for (const cls of transitionedHtmlControls) {
+          const cEsc = escapeRegExp(cls);
+          const htmlInjectRe = new RegExp(
+            `(?:<(?:div|li|label|button|input|span|article|a)\\b[^>]*\\bclass\\s*=\\s*["'][^"']*\\b${cEsc}\\b|className\\s*=\\s*[^;\\n]*\\b${cEsc}\\b|classList\\.add\\s*\\(\\s*['"]${cEsc}['"])`,
+            'i',
+          );
+          if (htmlInjectRe.test(fn.body)) {
+            htmlRebuildWarns.push(`${fn.name}() 重建 .${cls}`);
+          }
+        }
+      }
+      if (htmlRebuildWarns.length > 0) {
+        warns.push(
+          `检测到高频状态控件带 CSS transition 却在交互重绘中经 innerHTML/replaceChildren 全量重建（${[...new Set(htmlRebuildWarns)].slice(0, 4).join('；')}）：整块重建会打断开关/勾选项的过渡动画，建议仅在状态切换时就地更新 class / aria-* / checked 属性（确需重建可加 /* @dom-rebuild-ok */）。`,
+        );
+      }
+    }
+
+    if (hasBtnTransition && clickableClasses.size >= 3) {
+      const missingTr = [...clickableClasses].filter((c) => !transitionedAnyClass.has(c) && !/^(?:btn|button)$/i.test(c));
+      if (missingTr.length >= 2) {
+        warns.push(
+          `检测到全站可点击控件过渡手感不统一（主按钮已配 transition，但 ${missingTr.length} 类 cursor: pointer 控件缺失 transition：${missingTr.slice(0, 5).map((c) => `.${c}`).join('、')}）：建议统一补齐背景/边框/微压过渡，消除左右区手感割裂（故意静切可加 /* @dom-rebuild-ok */）。`,
+        );
+      }
+    }
+  }
+}
+
+const JS_KEYWORDS = new Set([
+  'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete',
+  'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'import',
+  'in', 'instanceof', 'let', 'new', 'null', 'of', 'return', 'static', 'super', 'switch', 'this',
+  'throw', 'true', 'try', 'typeof', 'undefined', 'var', 'void', 'while', 'with', 'yield',
+  'async', 'from', 'as', 'get', 'set', 'arguments', 'NaN', 'Infinity', 'globalThis',
+]);
+
+const JS_EXPR_PREFIX_KEYWORDS = new Set([
+  'return', 'typeof', 'void', 'delete', 'in', 'instanceof', 'new', 'throw', 'case', 'yield',
+  'await', 'of', 'else', 'do', 'export', 'default',
+]);
+
+const JS_BROWSER_GLOBALS = new Set([
+  'window', 'document', 'navigator', 'location', 'history', 'localStorage', 'sessionStorage', 'console',
+  'Math', 'Number', 'String', 'Boolean', 'Object', 'Array', 'Date', 'RegExp', 'JSON', 'Map', 'Set',
+  'WeakMap', 'WeakSet', 'WeakRef', 'FinalizationRegistry', 'Promise', 'Symbol', 'BigInt', 'Error',
+  'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'URIError', 'EvalError', 'AggregateError',
+  'Proxy', 'Reflect', 'Intl', 'URL', 'URLSearchParams', 'Blob', 'File', 'FileReader', 'FormData',
+  'Headers', 'Request', 'Response', 'AbortController', 'AbortSignal', 'Event', 'CustomEvent',
+  'MouseEvent', 'KeyboardEvent', 'InputEvent', 'FocusEvent', 'PointerEvent', 'WheelEvent', 'TouchEvent',
+  'MutationObserver', 'IntersectionObserver', 'ResizeObserver', 'PerformanceObserver', 'DOMParser',
+  'XMLSerializer', 'Node', 'Element', 'HTMLElement', 'SVGElement', 'HTMLInputElement', 'HTMLButtonElement',
+  'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLDialogElement', 'DocumentFragment', 'CSS',
+  'CSSStyleSheet', 'AudioContext', 'CanvasRenderingContext2D', 'WebSocket', 'EventSource', 'Worker',
+  'BroadcastChannel', 'MessageChannel', 'TextEncoder', 'TextDecoder', 'Crypto', 'SubtleCrypto', 'crypto',
+  'performance', 'screen', 'visualViewport', 'devicePixelRatio', 'innerWidth', 'innerHeight', 'outerWidth',
+  'outerHeight', 'scrollX', 'scrollY', 'pageXOffset', 'pageYOffset', 'matchMedia', 'getComputedStyle',
+  'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback',
+  'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask', 'structuredClone',
+  'fetch', 'alert', 'confirm', 'prompt', 'open', 'close', 'print', 'scrollTo', 'scrollBy', 'atob', 'btoa',
+  'encodeURI', 'decodeURI', 'encodeURIComponent', 'decodeURIComponent', 'escape', 'unescape',
+  'isNaN', 'isFinite', 'parseInt', 'parseFloat', 'eval', 'Uint8Array', 'Int8Array', 'Uint8ClampedArray',
+  'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array', 'Float32Array', 'Float64Array',
+  'BigInt64Array', 'BigUint64Array', 'ArrayBuffer', 'DataView', 'SharedArrayBuffer', 'Atomics',
+  'indexedDB', 'caches', 'self', 'top', 'parent', 'frames', 'opener', 'name', 'closed', 'status',
+  'customElements', 'getSelection', 'postMessage', 'addEventListener', 'removeEventListener',
+  'dispatchEvent', 'reportError', 'DOMException', 'Image', 'Audio', 'Option', 'Range', 'NodeFilter',
+  'TreeWalker', 'ClipboardItem', 'Notification', 'SpeechSynthesisUtterance', 'speechSynthesis',
+  'Temporal', 'Sanitizer', 'navigation', 'scheduler', 'cookieStore', 'origin', 'isSecureContext',
+  'crossOriginIsolated', 'event', 'Animation', 'KeyframeEffect',
+]);
+
+function tokenizeJsForScope(code) {
+  const tokens = [];
+  const declaredGlobals = new Set();
+  const tplBraceStack = [];
+  let line = 1;
+  let i = 0;
+
+  const lastTok = () => (tokens.length ? tokens[tokens.length - 1] : null);
+  const canStartRegex = () => {
+    const prev = lastTok();
+    if (!prev) return true;
+    if (prev.type === 'literal') return false;
+    if (prev.type === 'ident') return JS_EXPR_PREFIX_KEYWORDS.has(prev.value);
+    if (prev.type === 'punct') {
+      return ![')', ']', '++', '--'].includes(prev.value);
+    }
+    return true;
+  };
+
+  const scanTemplateChunk = () => {
+    while (i < code.length) {
+      const ch = code[i];
+      if (ch === '\n') { line += 1; i += 1; continue; }
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === '`') {
+        i += 1;
+        tokens.push({ type: 'literal', value: '`', line });
+        return;
+      }
+      if (ch === '$' && code[i + 1] === '{') {
+        i += 2;
+        tplBraceStack.push(0);
+        tokens.push({ type: 'punct', value: '${', line });
+        return;
+      }
+      i += 1;
+    }
+  };
+
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === '\n') { line += 1; i += 1; continue; }
+    if (/\s/.test(ch)) { i += 1; continue; }
+
+    // 行注释
+    if (ch === '/' && code[i + 1] === '/') {
+      const end = code.indexOf('\n', i + 2);
+      const comment = end === -1 ? code.slice(i) : code.slice(i, end);
+      const gm = comment.match(/@globals\s+([A-Za-z0-9_$,\s]+)/i);
+      if (gm) {
+        for (const g of gm[1].split(/[,\s]+/).filter(Boolean)) declaredGlobals.add(g);
+      }
+      i = end === -1 ? code.length : end;
+      continue;
+    }
+    // 块注释
+    if (ch === '/' && code[i + 1] === '*') {
+      const end = code.indexOf('*/', i + 2);
+      const comment = end === -1 ? code.slice(i) : code.slice(i, end + 2);
+      for (const c of comment) if (c === '\n') line += 1;
+      const gm = comment.match(/@globals\s+([A-Za-z0-9_$,\s]+)/i);
+      if (gm) {
+        for (const g of gm[1].split(/[,\s]+/).filter(Boolean)) declaredGlobals.add(g);
+      }
+      i = end === -1 ? code.length : end + 2;
+      continue;
+    }
+    // 字符串
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      i += 1;
+      while (i < code.length) {
+        if (code[i] === '\n') line += 1;
+        if (code[i] === '\\') { i += 2; continue; }
+        if (code[i] === q) { i += 1; break; }
+        i += 1;
+      }
+      tokens.push({ type: 'literal', value: q, line });
+      continue;
+    }
+    // 模板字符串
+    if (ch === '`') {
+      i += 1;
+      scanTemplateChunk();
+      continue;
+    }
+    // 正则字面量
+    if (ch === '/' && canStartRegex()) {
+      i += 1;
+      let inClass = false;
+      while (i < code.length) {
+        const rc = code[i];
+        if (rc === '\n') { line += 1; i += 1; break; }
+        if (rc === '\\') { i += 2; continue; }
+        if (rc === '[') { inClass = true; i += 1; continue; }
+        if (rc === ']') { inClass = false; i += 1; continue; }
+        if (rc === '/' && !inClass) { i += 1; break; }
+        i += 1;
+      }
+      while (i < code.length && /[a-z]/i.test(code[i])) i += 1;
+      tokens.push({ type: 'literal', value: '/re/', line });
+      continue;
+    }
+    // 数字
+    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(code[i + 1] || ''))) {
+      i += 1;
+      while (i < code.length && /[0-9a-zA-Z_.]/.test(code[i])) i += 1;
+      tokens.push({ type: 'literal', value: '0', line });
+      continue;
+    }
+    // 标识符
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < code.length && /[A-Za-z0-9_$]/.test(code[i])) i += 1;
+      tokens.push({ type: 'ident', value: code.slice(start, i), line });
+      continue;
+    }
+    // 模板插值内花括号追踪
+    if (ch === '{' && tplBraceStack.length > 0) {
+      tplBraceStack[tplBraceStack.length - 1] += 1;
+      tokens.push({ type: 'punct', value: '{', line });
+      i += 1;
+      continue;
+    }
+    if (ch === '}' && tplBraceStack.length > 0) {
+      if (tplBraceStack[tplBraceStack.length - 1] === 0) {
+        tplBraceStack.pop();
+        tokens.push({ type: 'punct', value: '}$', line });
+        i += 1;
+        scanTemplateChunk();
+        continue;
+      }
+      tplBraceStack[tplBraceStack.length - 1] -= 1;
+      tokens.push({ type: 'punct', value: '}', line });
+      i += 1;
+      continue;
+    }
+    // 多字符标点
+    const three = code.slice(i, i + 3);
+    if (three === '...' || three === '===' || three === '!==' || three === '>>>' || three === '??=' || three === '&&=' || three === '||=') {
+      tokens.push({ type: 'punct', value: three, line });
+      i += 3;
+      continue;
+    }
+    const two = code.slice(i, i + 2);
+    if (['?.', '=>', '++', '--', '&&', '||', '??', '==', '!=', '<=', '>=', '+=', '-=', '*=', '/=', '%=', '**', '<<', '>>'].includes(two)) {
+      tokens.push({ type: 'punct', value: two, line });
+      i += 2;
+      continue;
+    }
+    tokens.push({ type: 'punct', value: ch, line });
+    i += 1;
+  }
+  return { tokens, declaredGlobals };
+}
+
+function collectJsDeclaredBindings(tokens) {
+  const declared = new Set();
+
+  const skipDefaultExpr = (startIdx) => {
+    let i = startIdx;
+    let p = 0;
+    let b = 0;
+    let c = 0;
+    while (i < tokens.length) {
+      const t = tokens[i];
+      if (t.type === 'punct') {
+        if (t.value === '(') p += 1;
+        else if (t.value === ')') { if (p === 0 && b === 0 && c === 0) break; p = Math.max(0, p - 1); }
+        else if (t.value === '[') b += 1;
+        else if (t.value === ']') { if (p === 0 && b === 0 && c === 0) break; b = Math.max(0, b - 1); }
+        else if (t.value === '{' || t.value === '${') c += 1;
+        else if (t.value === '}' || t.value === '}$') { if (p === 0 && b === 0 && c === 0) break; c = Math.max(0, c - 1); }
+        else if ((t.value === ',' || t.value === ';') && p === 0 && b === 0 && c === 0) break;
+      }
+      if (t.type === 'ident' && (t.value === 'in' || t.value === 'of') && p === 0 && b === 0 && c === 0) break;
+      i += 1;
+    }
+    return i;
+  };
+
+  const parsePattern = (idx) => {
+    let i = idx;
+    if (i >= tokens.length) return i;
+    if (tokens[i].type === 'punct' && tokens[i].value === '...') i += 1;
+    if (i >= tokens.length) return i;
+
+    const t = tokens[i];
+    if (t.type === 'ident' && !JS_KEYWORDS.has(t.value)) {
+      declared.add(t.value);
+      i += 1;
+    } else if (t.type === 'punct' && t.value === '{') {
+      i += 1;
+      while (i < tokens.length && !(tokens[i].type === 'punct' && tokens[i].value === '}')) {
+        if (tokens[i].type === 'punct' && tokens[i].value === ',') { i += 1; continue; }
+        if (tokens[i].type === 'punct' && tokens[i].value === '...') {
+          i = parsePattern(i + 1);
+          continue;
+        }
+        if (tokens[i].type === 'punct' && tokens[i].value === '[') {
+          let bd = 1;
+          i += 1;
+          while (i < tokens.length && bd > 0) {
+            if (tokens[i].type === 'punct' && tokens[i].value === '[') bd += 1;
+            else if (tokens[i].type === 'punct' && tokens[i].value === ']') bd -= 1;
+            i += 1;
+          }
+          if (tokens[i]?.type === 'punct' && tokens[i].value === ':') {
+            i = parsePattern(i + 1);
+          }
+        } else if ((tokens[i].type === 'ident' || tokens[i].type === 'literal') && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === ':') {
+          i = parsePattern(i + 2);
+        } else if (tokens[i].type === 'ident' && !JS_KEYWORDS.has(tokens[i].value)) {
+          declared.add(tokens[i].value);
+          i += 1;
+        } else {
+          i += 1;
+        }
+        if (tokens[i]?.type === 'punct' && tokens[i].value === '=') {
+          i = skipDefaultExpr(i + 1);
+        }
+      }
+      if (tokens[i]?.type === 'punct' && tokens[i].value === '}') i += 1;
+    } else if (t.type === 'punct' && t.value === '[') {
+      i += 1;
+      while (i < tokens.length && !(tokens[i].type === 'punct' && tokens[i].value === ']')) {
+        if (tokens[i].type === 'punct' && tokens[i].value === ',') { i += 1; continue; }
+        i = parsePattern(i);
+        if (tokens[i]?.type === 'punct' && tokens[i].value === '=') {
+          i = skipDefaultExpr(i + 1);
+        }
+      }
+      if (tokens[i]?.type === 'punct' && tokens[i].value === ']') i += 1;
+    }
+    return i;
+  };
+
+  const parseParamList = (openParenIdx) => {
+    let i = openParenIdx + 1;
+    while (i < tokens.length && !(tokens[i].type === 'punct' && tokens[i].value === ')')) {
+      if (tokens[i].type === 'punct' && tokens[i].value === ',') { i += 1; continue; }
+      const nextI = parsePattern(i);
+      i = nextI > i ? nextI : i + 1;
+      if (tokens[i]?.type === 'punct' && tokens[i].value === '=') {
+        i = skipDefaultExpr(i + 1);
+      }
+    }
+    return i;
+  };
+
+  // 建立括号配对表以便反查 (...) =>
+  const parenMatch = new Map();
+  const parenStack = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].type === 'punct' && tokens[i].value === '(') parenStack.push(i);
+    else if (tokens[i].type === 'punct' && tokens[i].value === ')' && parenStack.length) {
+      const open = parenStack.pop();
+      parenMatch.set(open, i);
+      parenMatch.set(i, open);
+    }
+  }
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    // 1. var / let / const
+    if (t.type === 'ident' && (t.value === 'var' || t.value === 'let' || t.value === 'const')) {
+      let j = i + 1;
+      while (j < tokens.length) {
+        const nextJ = parsePattern(j);
+        j = nextJ;
+        if (tokens[j]?.type === 'punct' && tokens[j].value === '=') {
+          j = skipDefaultExpr(j + 1);
+        }
+        if (tokens[j]?.type === 'punct' && tokens[j].value === ',') {
+          j += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    // 2. function [name](params)
+    if (t.type === 'ident' && t.value === 'function') {
+      let j = i + 1;
+      if (tokens[j]?.type === 'punct' && tokens[j].value === '*') j += 1;
+      if (tokens[j]?.type === 'ident' && !JS_KEYWORDS.has(tokens[j].value)) {
+        declared.add(tokens[j].value);
+        j += 1;
+      }
+      if (tokens[j]?.type === 'punct' && tokens[j].value === '(') {
+        parseParamList(j);
+      }
+      continue;
+    }
+    // 3. class [Name]
+    if (t.type === 'ident' && t.value === 'class') {
+      if (tokens[i + 1]?.type === 'ident' && !JS_KEYWORDS.has(tokens[i + 1].value)) {
+        declared.add(tokens[i + 1].value);
+      }
+      continue;
+    }
+    // 4. catch (err)
+    if (t.type === 'ident' && t.value === 'catch' && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(') {
+      parseParamList(i + 1);
+      continue;
+    }
+    // 5. 箭头函数参数：x => 或 (...) =>
+    if (t.type === 'punct' && t.value === '=>') {
+      const prev = tokens[i - 1];
+      if (prev?.type === 'ident' && !JS_KEYWORDS.has(prev.value)) {
+        declared.add(prev.value);
+      } else if (prev?.type === 'punct' && prev.value === ')' && parenMatch.has(i - 1)) {
+        parseParamList(parenMatch.get(i - 1));
+      }
+      continue;
+    }
+    // 6. 方法简写 / getter / setter：ident(params) {
+    if (
+      t.type === 'ident' &&
+      !JS_KEYWORDS.has(t.value) &&
+      tokens[i + 1]?.type === 'punct' &&
+      tokens[i + 1].value === '(' &&
+      parenMatch.has(i + 1)
+    ) {
+      const closeIdx = parenMatch.get(i + 1);
+      if (tokens[closeIdx + 1]?.type === 'punct' && tokens[closeIdx + 1].value === '{') {
+        const prev = tokens[i - 1];
+        const prevIsMethodPrefix =
+          !prev ||
+          (prev.type === 'punct' && ['{', '}', ';', ',', '*'].includes(prev.value)) ||
+          (prev.type === 'ident' && ['async', 'static', 'get', 'set'].includes(prev.value));
+        if (prevIsMethodPrefix) {
+          parseParamList(i + 1);
+        }
+      }
+      continue;
+    }
+    // 7. import 绑定
+    if (t.type === 'ident' && t.value === 'import') {
+      let j = i + 1;
+      if (tokens[j]?.type === 'ident' && !JS_KEYWORDS.has(tokens[j].value)) {
+        declared.add(tokens[j].value);
+        j += 1;
+        if (tokens[j]?.type === 'punct' && tokens[j].value === ',') j += 1;
+      }
+      if (tokens[j]?.type === 'punct' && tokens[j].value === '*' && tokens[j + 1]?.value === 'as' && tokens[j + 2]?.type === 'ident') {
+        declared.add(tokens[j + 2].value);
+      } else if (tokens[j]?.type === 'punct' && tokens[j].value === '{') {
+        j += 1;
+        while (j < tokens.length && !(tokens[j].type === 'punct' && tokens[j].value === '}')) {
+          if (tokens[j].type === 'ident' && tokens[j + 1]?.value === 'as' && tokens[j + 2]?.type === 'ident') {
+            declared.add(tokens[j + 2].value);
+            j += 3;
+          } else if (tokens[j].type === 'ident' && !JS_KEYWORDS.has(tokens[j].value)) {
+            declared.add(tokens[j].value);
+            j += 1;
+          } else {
+            j += 1;
+          }
+        }
+      }
+    }
+  }
+
+  return { declared, parenMatch };
+}
+
+function checkJsRuntimeSafety(ctx) {
+  const { isHtml, scripts, passes, fails } = ctx;
+  if (!isHtml || !scripts || scripts.length === 0) return;
+
+  const syntaxErrors = [];
+  const parsedScripts = [];
+  const pageDeclared = new Set();
+  const pageGlobals = new Set();
+
+  // 1. 语法编译校验 + 收集跨 <script> 共享声明
+  for (let idx = 0; idx < scripts.length; idx += 1) {
+    const { code, isModule } = scripts[idx];
+    try {
+      new vm.Script(code, { filename: `inline-script-${idx + 1}.js` });
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (!(isModule && /(?:import|export)/i.test(msg))) {
+        syntaxErrors.push(`脚本 #${idx + 1}: ${msg}`);
+      }
+    }
+    const { tokens, declaredGlobals } = tokenizeJsForScope(code);
+    const { declared, parenMatch } = collectJsDeclaredBindings(tokens);
+    for (const d of declared) pageDeclared.add(d);
+    for (const g of declaredGlobals) pageGlobals.add(g);
+    parsedScripts.push({ idx: idx + 1, tokens, parenMatch });
+  }
+
+  if (syntaxErrors.length > 0) {
+    fails.push(`内联 JS 语法校验失败（页面将直接报错无法运行）：${syntaxErrors.slice(0, 3).join('；')}。`);
+    return;
+  }
+
+  // 2. 未声明自由标识符静态检查
+  const undeclaredHits = new Map();
+  for (const ps of parsedScripts) {
+    const { tokens, parenMatch } = ps;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const t = tokens[i];
+      if (t.type !== 'ident') continue;
+      const name = t.value;
+      if (JS_KEYWORDS.has(name) || JS_BROWSER_GLOBALS.has(name) || pageDeclared.has(name) || pageGlobals.has(name)) continue;
+
+      const prev = tokens[i - 1];
+      const next = tokens[i + 1];
+
+      // 属性访问：obj.foo / obj?.foo
+      if (prev?.type === 'punct' && (prev.value === '.' || prev.value === '?.')) continue;
+      // typeof foo 安全判空
+      if (prev?.type === 'ident' && prev.value === 'typeof') continue;
+      // break / continue 标签
+      if (prev?.type === 'ident' && (prev.value === 'break' || prev.value === 'continue')) continue;
+      // 对象字面量键名或语句标签：{ key: val, key2: val2 } / label: for (...)
+      if (next?.type === 'punct' && next.value === ':') {
+        const isTernaryBranch = prev?.type === 'punct' && prev.value === '?';
+        const isObjKeyOrLabel =
+          !isTernaryBranch &&
+          (!prev || (prev.type === 'punct' && ['{', ',', ';', '}'].includes(prev.value)));
+        if (isObjKeyOrLabel) continue;
+      }
+      // 类字段 / 对象方法名：foo(a) { ... } 或 class 内 field = val;
+      if (next?.type === 'punct' && next.value === '(' && parenMatch.has(i + 1)) {
+        const closeIdx = parenMatch.get(i + 1);
+        if (tokens[closeIdx + 1]?.type === 'punct' && tokens[closeIdx + 1].value === '{') {
+          const prevIsMethodPrefix =
+            !prev ||
+            (prev.type === 'punct' && ['{', '}', ';', ',', '*'].includes(prev.value)) ||
+            (prev.type === 'ident' && ['async', 'static', 'get', 'set'].includes(prev.value));
+          if (prevIsMethodPrefix) continue;
+        }
+      }
+      // import { orig as alias } 中的 orig 名称
+      if (next?.type === 'ident' && next.value === 'as') continue;
+
+      if (!undeclaredHits.has(name)) undeclaredHits.set(name, `脚本 #${ps.idx} L${t.line}`);
+    }
+  }
+
+  if (undeclaredHits.size > 0) {
+    const summary = [...undeclaredHits.entries()]
+      .slice(0, 6)
+      .map(([k, loc]) => `${k} (${loc})`)
+      .join('、');
+    fails.push(
+      `内联 JS 检测到 ${undeclaredHits.size} 个未声明自由标识符（运行期将抛 ReferenceError 导致白板崩溃）：${summary}。请补齐声明或修复拼写（外部脚本注入的全局变量可加 /* @globals foo, bar */）。`,
+    );
+  } else {
+    passes.push(`内联 JS 运行期安全静态校验通过（${scripts.length} 段脚本，零语法错误、零未声明自由标识符）`);
+  }
+}
+
+function extractDescendantIdsFromHtml(cleanHtml, containerId) {
+  const openRe = new RegExp(
+    `<([a-z][a-z0-9-]*)\\b[^>]*?\\sid\\s*=\\s*(?:"${escapeRegExp(containerId)}"|'${escapeRegExp(containerId)}')[^>]*>`,
+    'i',
+  );
+  const m = openRe.exec(cleanHtml);
+  if (!m) return [];
+  const tagName = m[1].toLowerCase();
+  const startIdx = m.index + m[0].length;
+  const tagRe = new RegExp(`<(\\/?)${escapeRegExp(tagName)}\\b[^>]*>`, 'gi');
+  tagRe.lastIndex = startIdx;
+  let depth = 1;
+  let endIdx = cleanHtml.length;
+  let tm;
+  while ((tm = tagRe.exec(cleanHtml)) !== null) {
+    if (tm[1] === '/') {
+      depth -= 1;
+      if (depth === 0) {
+        endIdx = tm.index;
+        break;
+      }
+    } else if (!/\/\s*>$/.test(tm[0])) {
+      depth += 1;
+    }
+  }
+  const inner = cleanHtml.slice(startIdx, endIdx);
+  const ids = [];
+  for (const im of inner.matchAll(/<[a-z][a-z0-9-]*\b[^>]*?\sid\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
+    const val = (im[1] || im[2] || '').trim();
+    if (val) ids.push(val);
+  }
+  return [...new Set(ids)];
+}
+
+function checkDuplicateIds(ctx) {
+  const { raw, isHtml, html, js, jsFunctions, passes, fails } = ctx;
+  if (!isHtml || /@dup-id-ok/i.test(raw)) return;
+
+  const cleanHtml = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, '');
+
+  // 1. 静态 HTML 重复 id 检测
+  const idCounts = new Map();
+  for (const m of cleanHtml.matchAll(/<[a-z][a-z0-9-]*\b[^>]*?\sid\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
+    const idVal = (m[1] || m[2] || '').trim();
+    if (!idVal) continue;
+    idCounts.set(idVal, (idCounts.get(idVal) || 0) + 1);
+  }
+  const staticDups = [...idCounts.entries()].filter(([, cnt]) => cnt >= 2);
+  if (staticDups.length > 0) {
+    fails.push(
+      `静态 HTML 存在重复 id（${staticDups.slice(0, 6).map(([id, c]) => `#${id} (×${c})`).join('、')}）：同一文档内 id 必须全局唯一，请改用 class 或 data-* 属性（确需豁免可加 <!-- @dup-id-ok -->）。`,
+    );
+  }
+
+  // 2. JS 用 innerHTML / cloneNode(true) 整块复制含 id 的容器（如移动抽屉克隆桌面侧栏反模式）
+  const cloneDupHits = [];
+  if (js) {
+    const cleanJs = stripJsCommentsKeepAnnotations(js);
+    const varToElId = new Map();
+    for (const vm of cleanJs.matchAll(
+      /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\.(?:getElementById\s*\(\s*['"]([^'"]+)['"]\s*\)|querySelector\s*\(\s*['"]#([A-Za-z_][\w-]*)['"]\s*\))/g,
+    )) {
+      const idRef = vm[2] || vm[3];
+      if (vm[1] && idRef) varToElId.set(vm[1], idRef);
+    }
+
+    const resolveSrcId = (expr) => {
+      const e = expr.trim();
+      const getByIdM = e.match(/^document\.getElementById\s*\(\s*['"]([^'"]+)['"]\s*\)$/);
+      if (getByIdM) return getByIdM[1];
+      const qsM = e.match(/^document\.querySelector\s*\(\s*['"]#([A-Za-z_][\w-]*)['"]\s*\)$/);
+      if (qsM) return qsM[1];
+      if (varToElId.has(e)) return varToElId.get(e);
+      return null;
+    };
+
+    const scopes = jsFunctions.length > 0 ? jsFunctions : [{ name: '<script>', body: cleanJs }];
+    for (const fn of scopes) {
+      if (/@dup-id-ok/i.test(fn.body)) continue;
+      const stripsAllIds =
+        /querySelectorAll\s*\(\s*['"]\[id\]['"]\s*\)/.test(fn.body) &&
+        /removeAttribute\s*\(\s*['"]id['"]\s*\)/.test(fn.body);
+
+      // 形式 A：target.innerHTML = source.innerHTML（未做 id= 替换清理）
+      for (const m of fn.body.matchAll(
+        /([A-Za-z_$][\w$.()'"#]*)\s*\.\s*innerHTML\s*=\s*(document\.(?:getElementById|querySelector)\s*\([^)]+\)|[A-Za-z_$][\w$]*)\s*\.\s*innerHTML(?!\s*\.\s*replace\s*\([^)]*\bid\b)/g,
+      )) {
+        const targetId = resolveSrcId(m[1]);
+        const srcId = resolveSrcId(m[2]);
+        if (!srcId || (targetId && targetId === srcId)) continue;
+        const descIds = extractDescendantIdsFromHtml(cleanHtml, srcId);
+        if (descIds.length > 0) {
+          cloneDupHits.push(
+            `${fn.name}() 将 #${srcId}.innerHTML 直接复制导致重复 id（${descIds.slice(0, 3).map((x) => `#${x}`).join('、')}）`,
+          );
+        }
+      }
+
+      // 形式 B：clone = source.cloneNode(true) 后注入 DOM 但未剥离全部 [id]
+      if (!stripsAllIds) {
+        for (const cm of fn.body.matchAll(
+          /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(document\.(?:getElementById|querySelector)\s*\([^)]+\)|[A-Za-z_$][\w$]*)\s*\.\s*cloneNode\s*\(\s*true\s*\)/g,
+        )) {
+          const cloneVar = cm[1];
+          const srcId = resolveSrcId(cm[2]);
+          if (!srcId) continue;
+          const descIds = extractDescendantIdsFromHtml(cleanHtml, srcId);
+          if (descIds.length === 0) continue;
+          const cEsc = escapeRegExp(cloneVar);
+          const injectsClone = new RegExp(
+            `(?:innerHTML\\s*=\\s*${cEsc}\\s*\\.\\s*innerHTML|(?:appendChild|append|replaceChildren|prepend)\\s*\\(\\s*${cEsc}\\s*\\))`,
+          ).test(fn.body);
+          if (injectsClone) {
+            cloneDupHits.push(
+              `${fn.name}() 用 cloneNode(true) 整块复制 #${srcId} 且未剥离后代 [id]（含 ${descIds.slice(0, 3).map((x) => `#${x}`).join('、')}）`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  if (cloneDupHits.length > 0) {
+    fails.push(
+      `JS 克隆含 id 容器将产生运行期重复 id（${[...new Set(cloneDupHits)].slice(0, 3).join('；')}）：请改用 data-* 属性做事件委托渲染，或在克隆写入前统一执行 querySelectorAll('[id]').forEach(el => el.removeAttribute('id'))（确需豁免可加 /* @dup-id-ok */）。`,
+    );
+  }
+  if (staticDups.length === 0 && cloneDupHits.length === 0) {
+    passes.push('DOM id 唯一性校验通过（无静态重复 id 及侧栏 innerHTML 克隆重复 id）');
+  }
+}
+
+function checkAestheticSmells(ctx) {
+  const { raw, isHtml, css, blocks, html, js, jsFunctions, passes, warns } = ctx;
+
+  // 22. 过度滥用 font-weight: 700 / bold 检测
+  if (!/@weight-700-ok/i.test(css)) {
+    let heavyWeightCount = 0;
+    let refinedWeightCount = 0;
+    for (const blk of blocks) {
+      if (/^@font-face\b/i.test(stripCssComments(blk.selector).trim())) continue;
+      if (blk.context.some((c) => /^@font-face\b/i.test(c))) continue;
+      const fw = getDeclMap(blk).get('font-weight');
+      if (!fw || /@weight-700-ok/i.test(fw.raw)) continue;
+      const val = fw.val.replace(/\s*!important\s*$/i, '').trim().toLowerCase();
+      if (/^(?:700|800|900|bold)$/.test(val)) heavyWeightCount += 1;
+      else if (/^(?:500|600)$/.test(val)) refinedWeightCount += 1;
+    }
+    if ((heavyWeightCount >= 6) || (heavyWeightCount >= 4 && heavyWeightCount * 2 >= refinedWeightCount)) {
+      warns.push(
+        `检测到过度滥用 font-weight: 700/bold（700+ 共 ${heavyWeightCount} 处，500/600 共 ${refinedWeightCount} 处）：建议收敛为 400（正文/元信息）/ 500（按钮/标签/列表标题）/ 600（主标题与核心大数字）三档字重纪律（特殊排版需求可加 /* @weight-700-ok */）。`,
+      );
+    } else if (heavyWeightCount + refinedWeightCount >= 3) {
+      passes.push(`字重克制良好（500/600 共 ${refinedWeightCount} 处，700+ 共 ${heavyWeightCount} 处）`);
+    }
+  }
+
+  // 23. 无意义 radial-gradient 点阵背景套壳检测
+  if (!/@dot-grid-ok/i.test(css)) {
+    const dotGridHits = [];
+    for (const blk of blocks) {
+      const dm = getDeclMap(blk);
+      const bgImg = `${dm.get('background-image')?.val || ''} ${dm.get('background')?.val || ''}`;
+      const bgSize = `${dm.get('background-size')?.val || ''} ${dm.get('background')?.val || ''}`;
+      const hasDotRadial = /radial-gradient\s*\((?:[^()]|\([^()]*\))*\b(?:0?\.\d+|1(?:\.\d+)?|2)px\s*,\s*transparent/i.test(bgImg);
+      const hasRepeatingGridSize = /\b(?:1[6-9]|2[0-9]|3[0-6])px\s+(?:1[6-9]|2[0-9]|3[0-6])px\b/i.test(bgSize);
+      if (hasDotRadial && hasRepeatingGridSize) {
+        dotGridHits.push(stripCssComments(blk.selector).trim() || 'rule');
+      }
+    }
+    if (dotGridHits.length > 0) {
+      warns.push(
+        `检测到重复点阵底纹背景（${[...new Set(dotGridHits)].slice(0, 3).join('；')} 使用 radial-gradient + 20–32px 点阵）：请避免将点阵灰底当作默认后台套壳，优先选用纯净画布与发丝线秩序（Linear / Vercel / Rams 原型；确属阅读/制图桌面语境可加 /* @dot-grid-ok */）。`,
+      );
+    }
+  }
+
+  // 24. 列表卡片内「贴纸轰炸」（单条记录堆叠过量带边框圆角徽章/药丸）检测
+  if (isHtml && !/@pill-budget-ok/i.test(css) && !/@pill-budget-ok/i.test(js)) {
+    const borderedPillClasses = new Set();
+    for (const blk of blocks) {
+      const dm = getDeclMap(blk);
+      const hasBorder =
+        (dm.has('border') && !/^(?:none|0)(?:\s*!important)?$/i.test(dm.get('border').val)) ||
+        (dm.has('border-width') && !/^0/.test(dm.get('border-width').val));
+      const hasRadius = dm.has('border-radius') && !/^0(?:px|rem|em|%)?(?:\s*!important)?$/i.test(dm.get('border-radius').val);
+      const isClickableBtn = /^pointer\b/i.test(dm.get('cursor')?.val || '');
+      if (!hasBorder || !hasRadius || isClickableBtn) continue;
+      const sel = stripCssComments(blk.selector).trim();
+      for (const s of splitSelectorList(sel)) {
+        if (/::(?:before|after)\b/i.test(s)) continue;
+        for (const cm of s.matchAll(/\.([\w-]*(?:badge|pill|tag)[\w-]*)/gi)) {
+          borderedPillClasses.add(cm[1]);
+        }
+      }
+    }
+
+    if (borderedPillClasses.size > 0) {
+      const pillList = [...borderedPillClasses];
+      const pillAlt = pillList.map(escapeRegExp).join('|');
+      const stickerBombHits = [];
+
+      // 检查 JS 列表项渲染函数
+      if (js) {
+        const fns = jsFunctions;
+        for (const fn of fns) {
+          if (/@pill-budget-ok/i.test(fn.body)) continue;
+          const isListItemRenderer =
+            /(?:createElement\s*\(\s*['"]li['"]|<li\b|[\w-]+-(?:card|row|item)\b)/i.test(fn.body) &&
+            /(?:forEach|map\s*\(|for\s*\()/i.test(fn.body);
+          if (!isListItemRenderer) continue;
+
+          const classAssignMatches = [
+            ...fn.body.matchAll(
+              new RegExp(`(?:className\\s*=|class\\s*=\\s*['"]|classList\\.add\\s*\\()[^;\\n>]*\\b(?:${pillAlt})\\b`, 'g'),
+            ),
+          ];
+          const hasLoopPills = new RegExp(
+            `(?:forEach|map)\\s*\\([^{]*\\{[^{}]{0,320}\\b(?:${pillAlt})\\b`,
+          ).test(fn.body);
+          if (classAssignMatches.length >= 3 || (hasLoopPills && classAssignMatches.length >= 2)) {
+            stickerBombHits.push(`${fn.name}() (${classAssignMatches.length} 处徽章/药丸)`);
+          }
+        }
+      }
+
+      // 检查静态 HTML <li> 项
+      for (const lm of html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)) {
+        const pillTags = [
+          ...lm[1].matchAll(new RegExp(`<[^>]+\\bclass\\s*=\\s*["'][^"']*\\b(?:${pillAlt})\\b[^"']*["']`, 'gi')),
+        ];
+        if (pillTags.length >= 3) {
+          stickerBombHits.push(`静态 <li> 含 ${pillTags.length} 个带边框徽章/药丸`);
+          break;
+        }
+      }
+
+      if (stickerBombHits.length > 0) {
+        warns.push(
+          `检测到列表项内堆叠过量带边框圆角徽章/药丸（${[...new Set(stickerBombHits)].slice(0, 3).join('；')}）：违反单条「贴纸预算 ≤ 1」原则，建议状态改用「6px 实心圆点 + 纯文字」，方法/路径/区域/渠道/版本等元信息改为无框等宽文本（特殊需求可加 /* @pill-budget-ok */）。`,
+        );
+      }
+    }
+  }
+
+  // 25. 「简笔画四方框 SVG 流程图」检测（禁止 3–4 个大圆角矩形盒子 + 箭头充当视觉锚点）
+  if (isHtml && !/@svg-box-ok/i.test(raw)) {
+    const toyFlowHits = [];
+    for (const sm of html.matchAll(/<svg\b([^>]*)>([\s\S]*?)<\/svg>/gi)) {
+      const attrs = sm[1];
+      const inner = sm[2];
+      const vbMatch = attrs.match(/viewBox=["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+      if (vbMatch && Number.parseFloat(vbMatch[1]) < 400) continue;
+
+      let bigRoundedBoxes = 0;
+      for (const rm of inner.matchAll(/<rect\b([^>]*)>/gi)) {
+        const ra = rm[1];
+        const w = Number.parseFloat(ra.match(/\bwidth=["']?([\d.]+)/i)?.[1] || '0');
+        const h = Number.parseFloat(ra.match(/\bheight=["']?([\d.]+)/i)?.[1] || '0');
+        const rx = Number.parseFloat(ra.match(/\brx=["']?([\d.]+)/i)?.[1] || '0');
+        if (w >= 80 && h >= 36 && rx >= 4) bigRoundedBoxes += 1;
+      }
+      const hasConnectors = /<(?:path|line)\b/i.test(inner);
+      const textCount = (inner.match(/<text\b/gi) || []).length;
+      if (bigRoundedBoxes >= 3 && hasConnectors && textCount >= 6) {
+        const idM = attrs.match(/\bid=["']([^"']+)["']/i);
+        const clsM = attrs.match(/\bclass=["']([^"']+)["']/i);
+        const tag = idM ? `#${idM[1]}` : (clsM ? `.${clsM[1].trim().split(/\s+/)[0]}` : '<svg>');
+        toyFlowHits.push(`${tag} (${bigRoundedBoxes} 个大圆角方框)`);
+      }
+    }
+    if (toyFlowHits.length > 0) {
+      warns.push(
+        `检测到简笔画方框式 SVG 流程图（${toyFlowHits.slice(0, 3).join('；')}）：禁止用 PPT 盒子箭头图充当视觉锚点，内联 SVG 应仅用于真实定量数据可视化（精确比例分段容量条、刻度标尺、瀑布流甘特条或热力矩阵等 1px 精密图形；确需拓扑框图可加 <!-- @svg-box-ok -->）。`,
+      );
+    }
+  }
+}
+
+const UI_CHECKS = [
+  checkJsRuntimeSafety,
+  checkDuplicateIds,
+  checkTypographyAndCoreMotion,
+  checkA11yScrollAndEmoji,
+  checkDarkThemeAndTokens,
+  checkInlineAndResponsive,
+  checkInteractionStability,
+  checkAestheticSmells,
+];
+
+export function lintUiSource(raw, filePath = '', { strictNoOvershoot = false } = {}) {
+  const { isHtml, css, html, js, scripts } = extractParts(raw, filePath);
+  const ctx = {
+    file: filePath,
+    raw,
+    isHtml,
+    css,
+    cleanCss: stripCssComments(css),
+    html,
+    js,
+    scripts,
+    blocks: parseRuleBlocks(css),
+    inputHandlers: isHtml && js ? extractInputEventHandlers(js) : [],
+    jsFunctions: isHtml && js ? extractJsFunctionBodies(js) : [],
+    strictNoOvershoot,
+    passes: [],
+    warns: [],
+    fails: [],
+  };
+  for (const runCheck of UI_CHECKS) runCheck(ctx);
+  return { passes: ctx.passes, warns: ctx.warns, fails: ctx.fails };
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const strictNoOvershoot = argv.includes('--strict-no-overshoot');
+  const file = argv.find((a) => !a.startsWith('-'));
+  if (!file || argv.includes('-h') || argv.includes('--help')) {
+    console.log('用法：node scripts/lint-ui.mjs <file.html|file.css> [--strict-no-overshoot]');
+    process.exit(file ? 0 : 2);
+  }
+
+  const raw = await readFile(file, 'utf8');
+  const { passes, warns, fails } = lintUiSource(raw, file, { strictNoOvershoot });
+
   console.log(`\nUI 工程底线体检：${file}`);
   console.log('----------------------------------------');
   for (const p of passes) console.log(`  [通过] ${p}`);

@@ -1,6 +1,6 @@
 # AI Design Guide（团队自主跨媒介设计体系）
 
-> **当前版本**：共享底座 `Foundation v0.2` · Web UI `v0.2` · PPT / Slides `v0.4`（内部打磨私有仓库，待代表样板成型并完成全历史隐私审计后发布 `v1.0`）。
+> **当前版本**：共享底座 `Foundation v0.2` · Web UI `v0.5` · PPT / Slides `v0.4`（内部打磨私有仓库，待代表样板成型并完成全历史隐私审计后发布 `v1.0`）。
 
 本仓库是项目团队与 AI 助手共享的**单一事实来源（Single Source of Truth）**，采用**单底座 + 多媒介隔离架构**：底层用薄而统一的 [FOUNDATION.md](./FOUNDATION.md) 与 [scripts/contrast.mjs](./scripts/contrast.mjs) 守住同一工作室的审美基因，上层按媒介物理规律将 **Web UI** 与 **PPT / 演示文稿（原生可编辑 `.pptx` 单轨）**彻底隔离，防止浏览器交互规则污染演示文稿，也防止投屏限制束缚网页表现力。
 
@@ -22,11 +22,11 @@
 | :--- | :--- |
 | [FOUNDATION.md](./FOUNDATION.md) | **跨媒介共享视觉底座（v0.2 · 纯叶节点）**：反廉价创作观、5–6 语义色角色、字号/字体安全、零 Emoji、1/4 缩略重心法与双门禁文化 |
 | [LICENSE](./LICENSE) | 本仓库 MIT 开源许可 |
-| **Web / App UI 域（`domains/ui/` · v0.2）** | |
-| [domains/ui/GUIDE.md](./domains/ui/GUIDE.md) | UI 域核心规范：3 维风格坐标、6 条可机审 Web 工程底线、三层边框层级、单一事实暗色源与真浏览器复查铁关 |
-| [domains/ui/craft-vocabulary.md](./domains/ui/craft-vocabulary.md) | UI 中英文材质、光影、大屏构图、视觉对齐、交互动效与零跳动加载工程词典 |
+| **Web / App UI 域（`domains/ui/` · v0.5）** | |
+| [domains/ui/GUIDE.md](./domains/ui/GUIDE.md) | UI 域核心规范（v0.5）：「题材 → 视觉基因」强制分化（4 原型 5 维指纹 + 6 组题材三色盘）、去卡片化与发丝线、三档字重与可读下限、弹层分级选型、运行期 JS 零报错与 6 条可机审工程底线 |
+| [domains/ui/craft-vocabulary.md](./domains/ui/craft-vocabulary.md) | UI 中英文材质（含 Liquid Glass 边界）、光影、6 种进阶侧栏动效词典、视觉对齐、交互动效与零跳动加载工程词典 |
 | [domains/ui/scenes/reading-workbench.md](./domains/ui/scenes/reading-workbench.md) | UI 场景：知识阅读 / 笔记 / 备考工作台 |
-| [domains/ui/scenes/marketing-showcase.md](./domains/ui/scenes/marketing-showcase.md) | UI 场景：产品官网 / 作品集 / 叙事展示页 |
+| [domains/ui/scenes/marketing-showcase.md](./domains/ui/scenes/marketing-showcase.md) | UI 场景：画廊策展 / 作品集 / 官网展示页（去后台化、非对称大小错落构图） |
 | [domains/ui/scenes/dashboard-tool.md](./domains/ui/scenes/dashboard-tool.md) | UI 场景：高密度效率工具 / 后台 / 仪表盘 |
 | [domains/ui/scenes/agent-chat.md](./domains/ui/scenes/agent-chat.md) | UI 场景：AI Agent / 对话式工作台 |
 | **PPT / Slides 演示域（`domains/slides/` · v0.4）** | |
@@ -38,11 +38,11 @@
 | [domains/slides/scenes/workshop-talk.md](./domains/slides/scenes/workshop-talk.md) | Slides 场景：技术分享 / 工作坊教学 |
 | **Agent Skills（`skills/`）** | |
 | [skills/manifest.json](./skills/manifest.json) | 声明式 Skill 打包清单（驱动自动同步、链接重写、孤儿清理与跨域污染拦截） |
-| [skills/ui-anti-slop/SKILL.md](./skills/ui-anti-slop/SKILL.md) | Web / 客户端 UI 执行入口（v0.2 · 4 步闭环 + 场景路由） |
+| [skills/ui-anti-slop/SKILL.md](./skills/ui-anti-slop/SKILL.md) | Web / 客户端 UI 执行入口（v0.5 · 题材分化 4 原型 + 6 色盘 + 4 步闭环 + 场景路由） |
 | [skills/slide-craft/SKILL.md](./skills/slide-craft/SKILL.md) | PPT / 演示文稿执行入口（v0.4 · 原生 `.pptx` 4 步闭环 + 场景路由） |
 | **离线自动化门禁、回归测试与同步工具（`scripts/`）** | |
-| [scripts/contrast.mjs](./scripts/contrast.mjs) | 零依赖 WCAG 2.x 对比度验收（默认 Web `4.5:1 / 3.0:1` + 分级边框门禁，支持 `--strict-borders` 与 `--preset projection` / `screen`） |
-| [scripts/lint-ui.mjs](./scripts/lint-ui.mjs) | 零依赖 Web UI 工程底线静态体检（字号 Token、语义角色、暗色分层、行内排版、交互表格锁宽、主面板禁 `translateY`、`input` 防抢输入、SVG/热区/Grid、渐进增强等） |
+| [scripts/contrast.mjs](./scripts/contrast.mjs) | 零依赖 WCAG 2.x 对比度验收（默认 Web `4.5:1 / 3.0:1`、暗色实心状态块配白字含 CSS/SVG/JS 检测、分级边框门禁，支持 `--strict-borders` 与 `--preset projection` / `screen`） |
+| [scripts/lint-ui.mjs](./scripts/lint-ui.mjs) | 零依赖 Web UI 工程底线、运行期 JS 静态安全（`node:vm` 语法 + 未声明自由标识符）、DOM 重复 `id`（含侧栏 `innerHTML`/`cloneNode` 克隆）与审美坏味道体检（`<12px` 核心控件字号、手机断点误藏纯图标 SVG、`range/number` 热区、JS 宽 SVG 等效字号、高频过渡控件原地更新等） |
 | [scripts/lint-slides.mjs](./scripts/lint-slides.mjs) | 零依赖原生 `.pptx` 11 项 OOXML 体检（含 Check 11 PowerPoint 防修复、z-order 叠层识别、`normAutofit`、`--original` 模板基线比对；兼容旧 HTML/MD） |
 | [scripts/test-linters.mjs](./scripts/test-linters.mjs) | 零依赖自动化回归测试套件（仅在 `os.tmpdir()` 合成临时夹具并在 `finally` 清理，零仓库二进制残留） |
 | [scripts/install-skills.mjs](./scripts/install-skills.mjs) | 确定性 Skill 打包安装器：自动重写相对链接、检测并清理孤儿文件 |
@@ -94,12 +94,11 @@ node scripts/lint-slides.mjs path/to/edited.pptx --mode projection --original pa
 node scripts/lint-slides.mjs path/to/deck.pptx --mode screen
 ```
 
-| 脚本注解 | 生效脚本 | 用途与正确写法 |
+| 脚本注解 | 生效脚本 | 权威清单位置 |
 | :--- | :--- | :--- |
-| `/* @contrast --fg / --bg [min] [说明] */` | `contrast.mjs` / `lint-slides.mjs` | 在 CSS 中追加自定义对比度检查对（默认与自动发现合并去重，显式声明优先） |
-| `/* @contrast-only */` | `contrast.mjs` / `lint-slides.mjs` | 在 CSS 中显式关闭自动发现，仅校验手写的 `@contrast` 清单 |
-| `/* @theme-fixed */` | `lint-ui.mjs` | 写在单条 CSS 声明的分号之前，豁免暗色硬编码白/黑与 `*-ink` 误作背景拦截（行内禁换行豁免用 `/* @inline-nowrap */`；交互零位移定向豁免用 `/* @table-auto */`、`/* @reading-transition */`、`/* @clamp-on-input-ok */`） |
-| `<!-- @slide-appendix -->` | `lint-slides.mjs` | 标注附录页（Backup Slides），豁免主流程单页字数、要点数与表格密度上限 |
+| `/* @contrast ... */` / `/* @contrast-only */` | `contrast.mjs` / `lint-slides.mjs` | [domains/ui/GUIDE.md](./domains/ui/GUIDE.md) · [domains/slides/GUIDE.md](./domains/slides/GUIDE.md) |
+| `/* @globals ... */`、`/* @dup-id-ok */`、`/* @micro-text-ok */`、`/* @icon-hide-ok */`、`/* @dom-rebuild-ok */`、`/* @theme-fixed */` 等 | `lint-ui.mjs` | 完整 19 项定向豁免表见 [domains/ui/GUIDE.md](./domains/ui/GUIDE.md) 第四节 |
+| `<!-- @slide-appendix -->` | `lint-slides.mjs` | 附录页密度豁免，细则见 [domains/slides/GUIDE.md](./domains/slides/GUIDE.md) |
 
 ---
 

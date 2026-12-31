@@ -398,6 +398,71 @@ export function parseAnnotations(css) {
   return list;
 }
 
+export function detectSolidStatusLightTextPairs(rawSource, css, vars, textMin) {
+  const pairs = [];
+  const seen = new Set();
+  const addPair = (fgRef, bgRef, tag) => {
+    const key = `${fgRef.toLowerCase()}=>${bgRef.toLowerCase()}`;
+    if (seen.has(key)) return;
+    if (!resolveColor(fgRef, vars) || !resolveColor(bgRef, vars)) return;
+    seen.add(key);
+    pairs.push({
+      label: `实心状态色配浅字(${tag}) ${fgRef} / ${bgRef}`,
+      fgRef,
+      bgRef,
+      min: textMin,
+      nonText: false,
+    });
+  };
+
+  const STATUS_BG_RE = /var\(\s*(--(?:success|ok|warn|warning|danger|error))\s*(?:,[^)]*)?\)/i;
+  const LIGHT_FG_RE = /^(?:white|#fff(?:fff)?|var\(\s*(--(?:accent-on|accent-fg))\s*(?:,[^)]*)?\))(?:\s*!important)?$/i;
+
+  // 1) CSS 规则块内同块组合：background: var(--success) + color: #fff / var(--accent-on)
+  for (const blk of readBlocks(css)) {
+    const bgVal = blk.decls['background-color'] || blk.decls.background || '';
+    const fgVal = blk.decls.color || '';
+    if (!bgVal || !fgVal) continue;
+    const bgM = bgVal.match(STATUS_BG_RE);
+    const fgM = fgVal.trim().match(LIGHT_FG_RE);
+    if (bgM && fgM) {
+      addPair(fgM[1] || '#ffffff', bgM[1], 'CSS');
+    }
+  }
+
+  // 2) HTML/SVG 静态或 JS 动态注入：实心状态 fill/bg 配白字 / --accent-on 文本
+  const nonCss = String(rawSource || '').replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+  if (nonCss) {
+    // 2a) SVG 静态同 <g> 内 <rect fill="var(--success)"> + <text fill="var(--accent-on)|#fff">
+    for (const gm of nonCss.matchAll(/<g\b[^>]*>[\s\S]{0,600}?<\/g>/gi)) {
+      const seg = gm[0];
+      if (!/<text\b/i.test(seg)) continue;
+      const bgM = seg.match(/<(?:rect|circle|path|polygon)\b[^>]*\bfill\s*=\s*["']\s*var\(\s*(--(?:success|ok|warn|warning|danger|error))\b/i);
+      const fgM = seg.match(/<text\b[^>]*\bfill\s*=\s*["']\s*(white|#fff(?:fff)?|var\(\s*(--(?:accent-on|accent-fg))\b)/i);
+      if (bgM && fgM) {
+        addPair(fgM[2] || '#ffffff', bgM[1], 'SVG');
+      }
+    }
+
+    // 2b) <script> 内同条件分支/渲染块将 var(--success/--warn/--danger) 与 var(--accent-on)/#fff 配套用于文本或 SVG
+    for (const sm of nonCss.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
+      const js = sm[1];
+      for (const m of js.matchAll(/['"`]var\(\s*(--(?:success|ok|warn|warning|danger|error))\s*\)['"`]/gi)) {
+        const idx = m.index ?? 0;
+        const win = js.slice(Math.max(0, idx - 120), Math.min(js.length, idx + 480));
+        const hasTextTarget = /<text\b|txt\.setAttribute\s*\(\s*['"]fill['"]|textContent|color\s*:/i.test(win);
+        if (!hasTextTarget) continue;
+        const fgM = win.match(/['"`](?:(white|#fff(?:fff)?)|var\(\s*(--(?:accent-on|accent-fg))\s*\))['"`]/i);
+        if (fgM) {
+          addPair(fgM[2] || '#ffffff', m[1], 'JS/SVG');
+        }
+      }
+    }
+  }
+
+  return pairs;
+}
+
 // 自动推断常见团队语义色对 + 控件边框/指示器非文字对 + 兼容 Apple 变量
 export function autoDiscoverPairs(vars, textMin, nonTextMin) {
   const pairs = [];
@@ -751,7 +816,13 @@ async function main() {
         nonText: a.min !== null && a.min <= args.nonTextMin,
         softBorder: false,
       }));
-      const autoPairs = contrastOnly ? [] : autoDiscoverPairs(m.vars, args.min, args.nonTextMin);
+      const autoPairs = contrastOnly
+        ? []
+        : mergePairs(
+            autoDiscoverPairs(m.vars, args.min, args.nonTextMin),
+            detectSolidStatusLightTextPairs(src, css, m.vars, args.min),
+            false,
+          );
       const pairs = mergePairs(autoPairs, explicitPairs, contrastOnly);
 
       if (pairs.length === 0) {

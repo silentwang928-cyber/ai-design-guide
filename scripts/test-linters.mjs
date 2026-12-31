@@ -3,8 +3,8 @@
  * test-linters.mjs — 团队设计体系脚本零依赖自动化回归测试套件（Node 18+）
  *
  * 覆盖：
- *   1. scripts/contrast.mjs（复合 :root、暗色后代不污染、分级边框门禁、--accent-indicator/--canvas、@contrast 合并与 @contrast-only、颜色/fallback 解析）
- *   2. scripts/lint-ui.mjs（省略分号 transition:all、--fs-* 半像素、暗色穿帮 color/html .modal/CSS4 rgb()、SimSun vs STZhongsong、嵌套 Emoji、* 0.01ms、重复暗色块、overflow-x:hidden+sticky、单边粗边框+圆角、交互表格 table-layout:fixed、主面板禁 translateY、input 防抢输入、警示横幅提醒）
+ *   1. scripts/contrast.mjs（复合 :root、暗色后代不污染、分级边框门禁、--accent-indicator/--canvas、深色实心状态色配浅字(CSS/SVG/JS)、@contrast 合并与 @contrast-only、颜色/fallback 解析）
+ *   2. scripts/lint-ui.mjs（内联 JS 语法与未声明变量、静态重复 id 与 JS 侧栏 innerHTML/cloneNode 重复 id、核心控件 <12px 过密字号、手机断点误藏纯图标 SVG、range/number 热区与 JS 动态 SVG 等效字号、高频 HTML 过渡控件 innerHTML 重建与点击手感统一、省略分号 transition:all、--fs-* 半像素、暗色穿帮、SimSun vs STZhongsong、嵌套 Emoji、* 0.01ms、P1 提醒、交互表格 table-layout:fixed、主面板禁 translateY、input 防抢输入与判空防 0、SVG 过渡节点原地更新、焦点保持、审美坏味道）
  *   3. scripts/lint-slides.mjs（P0 #1-#5、P1 解析补强、Check 11 PowerPoint 防修复校验、--original 模板基线比对、HTML/MD 兼容轨）
  *   4. scripts/install-skills.mjs（临时目录打包安装、--check 孤儿文件漂移拦截、安装自动清理孤儿）
  *
@@ -894,7 +894,9 @@ a:focus-visible { outline: 2px solid #1F5E8C; }
 const qpsInput = document.getElementById('qpsInput');
 const qpsRange = document.getElementById('qpsRange');
 qpsInput.addEventListener('input', () => {
-  const n = Number(qpsInput.value);
+  const raw = qpsInput.value.trim();
+  if (raw === '') return;
+  const n = Number(raw);
   if (!Number.isFinite(n) || n < 1) return;
   qpsRange.value = Math.min(10000, Math.max(10, n));
 });
@@ -912,6 +914,640 @@ qpsRange.addEventListener('input', () => {
   assert.equal(rGood.status, 0, `input 仅同步滑块、blur 做 Clamp 应通过:\n${rGood.stdout}`);
   assert.match(rGood.stdout, /input 事件无 Math\.max 反向覆写抢输入隐患/);
   assert.doesNotMatch(rGood.stdout, /hidden 显隐切换的警示\/状态横幅/, '<dialog> 内部错误提示不得误报顶栏横幅');
+});
+
+test('lint-ui.mjs: input 事件未判空直接 Number("") / 一元 + 误触发 0 拦截、判空/range/豁免放行', async () => {
+  const fBadDirect = path.join(tmpDir, 'ui-input-empty-num-bad.html');
+  await writeFile(
+    fBadDirect,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<input id="rolloutNum" type="number" min="0" max="100" value="35">
+<script>
+const el = { rolloutNum: document.getElementById('rolloutNum') };
+el.rolloutNum.addEventListener('input', function () {
+  const raw = Number(el.rolloutNum.value);
+  if (Number.isFinite(raw) && raw >= 0 && raw <= 100) { window.__rollout = raw; }
+});
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rBadDirect = runNode(LINT_UI_SCRIPT, [fBadDirect]);
+  assert.equal(rBadDirect.status, 1, '未判空直接 Number(el.rolloutNum.value) 必须 FAIL');
+  assert.match(rBadDirect.stdout, /input 事件未判空直接对输入框值调用 Number\(\) \/ 一元 \+/);
+
+  const fBadUnary = path.join(tmpDir, 'ui-input-empty-unary-bad.html');
+  await writeFile(
+    fBadUnary,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<input id="retries" type="number" min="0" max="5" value="2">
+<script>
+const retries = document.getElementById('retries');
+retries.addEventListener('input', (e) => {
+  const s = e.target.value.trim();
+  const n = +s;
+  if (n >= 0 && n <= 5) window.__retries = n;
+});
+</script>
+</body></html>`,
+    'utf8',
+  );
+  assert.equal(runNode(LINT_UI_SCRIPT, [fBadUnary]).status, 1, '未判空的一元 +s 必须 FAIL');
+
+  const fGood = path.join(tmpDir, 'ui-input-empty-num-good.html');
+  await writeFile(
+    fGood,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<input id="rolloutNum" type="number" min="0" max="100" value="35">
+<input id="rolloutSlide" type="range" min="0" max="100" value="35">
+<input id="prefixInput" type="text" value="/api/">
+<script>
+const rolloutNum = document.getElementById('rolloutNum');
+const rolloutSlide = document.getElementById('rolloutSlide');
+const prefixInput = document.getElementById('prefixInput');
+rolloutNum.addEventListener('input', (e) => {
+  if (e.target.value.trim() === '') return;
+  const raw = Number(e.target.value.trim());
+  if (Number.isFinite(raw) && raw >= 0 && raw <= 100) window.__rollout = raw;
+});
+rolloutSlide.addEventListener('input', () => {
+  window.__rollout = Number(rolloutSlide.value);
+});
+prefixInput.addEventListener('input', () => {
+  window.__path = '/' + prefixInput.value;
+});
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(LINT_UI_SCRIPT, [fGood]);
+  assert.equal(rGood.status, 0, `已判空 / range 滑块 / 字符串拼接不应误报:\n${rGood.stdout}`);
+  assert.match(rGood.stdout, /input 事件数值解析前均已判空防误触发 0/);
+
+  const fExempt = path.join(tmpDir, 'ui-input-empty-num-exempt.html');
+  await writeFile(
+    fExempt,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<input id="delay" type="number" min="0" value="5">
+<script>
+document.getElementById('delay').addEventListener('input', (e) => {
+  /* @empty-number-ok */
+  window.__delay = Number(e.target.value);
+});
+</script>
+</body></html>`,
+    'utf8',
+  );
+  assert.equal(runNode(LINT_UI_SCRIPT, [fExempt]).status, 0, '@empty-number-ok 应正确豁免');
+});
+
+test('lint-ui.mjs: 带 CSS transition 的 SVG 节点被 innerHTML 销毁重建拦截 & 原地更新/焦点保持校验', async () => {
+  const fBadSvg = path.join(tmpDir, 'ui-svg-rebuild-bad.html');
+  await writeFile(
+    fBadSvg,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.ruler-pin { transition: transform 200ms ease-out; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<svg viewBox="0 0 600 120"><g id="ruler-content"></g></svg>
+<ol id="list"></ol>
+<script>
+function svgEl(tag, attrs) {
+  const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  Object.keys(attrs).forEach((k) => n.setAttribute(k, attrs[k]));
+  return n;
+}
+function renderRuler(x) {
+  const g = document.getElementById('ruler-content');
+  g.innerHTML = '';
+  const pin = svgEl('g', { class: 'ruler-pin', style: 'transform: translateX(' + x + 'px)' });
+  g.appendChild(pin);
+}
+function renderList() {
+  const list = document.getElementById('list');
+  list.innerHTML = '<li><label><input type="checkbox" class="switch-input"> 启用</label><button type="button" aria-pressed="true" class="toggle-chip">GET</button></li>';
+}
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rBadSvg = runNode(LINT_UI_SCRIPT, [fBadSvg]);
+  assert.equal(rBadSvg.status, 1, '带 CSS transition 的 SVG 节点被 innerHTML = "" 全量销毁重建必须 FAIL');
+  assert.match(rBadSvg.stdout, /带 CSS transition 的 SVG 指示节点被 innerHTML \/ replaceChildren 全量销毁重建.*\.ruler-pin/);
+  assert.match(rBadSvg.stdout, /\[提醒\].*高频交互列表\/芯片容器.*焦点保持逻辑/);
+
+  const fBadTplSvg = path.join(tmpDir, 'ui-svg-rebuild-tpl-bad.html');
+  await writeFile(
+    fBadTplSvg,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.cursor-dot { transition: transform 180ms ease-out; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<svg id="chart" viewBox="0 0 600 120"></svg>
+<script>
+const updateChart = (x) => {
+  document.getElementById('chart').innerHTML = '<g class="cursor-dot" style="transform:translateX(' + x + 'px)"></g>';
+};
+</script>
+</body></html>`,
+    'utf8',
+  );
+  assert.equal(runNode(LINT_UI_SCRIPT, [fBadTplSvg]).status, 1, '模板字符串覆盖注入带 transition 的 SVG 节点必须 FAIL');
+
+  const fGood = path.join(tmpDir, 'ui-svg-inplace-focus-good.html');
+  await writeFile(
+    fGood,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 16px; }
+body { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.ruler-pin { transition: transform 200ms ease-out; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<svg viewBox="0 0 600 120"><g id="ruler-content"><g id="pin-0" class="ruler-pin"></g></g></svg>
+<ol id="list"></ol>
+<script>
+function updateRuler(x) {
+  const pin = document.getElementById('pin-0');
+  pin.style.transform = 'translateX(' + x + 'px)';
+}
+function renderList() {
+  const activeKey = document.activeElement && document.activeElement.getAttribute('data-focus-key');
+  const list = document.getElementById('list');
+  list.innerHTML = '<li><label><input type="checkbox" class="switch-input" data-focus-key="sw-1"> 启用</label></li>';
+  if (activeKey && !list.contains(document.activeElement)) {
+    const next = list.querySelector('[data-focus-key="' + activeKey + '"]');
+    if (next) next.focus();
+  }
+}
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(LINT_UI_SCRIPT, [fGood]);
+  assert.equal(rGood.status, 0, `SVG 原地更新 transform + data-focus-key 焦点恢复应通过:\n${rGood.stdout}`);
+  assert.match(rGood.stdout, /带 CSS transition 的 SVG 指示节点无 innerHTML 全量销毁重建隐患/);
+  assert.match(rGood.stdout, /高频交互列表\/芯片容器重建已具备焦点保持机制/);
+  assert.doesNotMatch(rGood.stdout, /\[提醒\].*焦点保持逻辑/);
+});
+
+test('lint-ui.mjs: 审美坏味道体检（滥用 700 字重 / 24px 点阵套壳 / 列表贴纸轰炸 / 四方框 SVG 流程图）', async () => {
+  const fSmell = path.join(tmpDir, 'ui-aesthetic-smells.html');
+  await writeFile(
+    fSmell,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 14px; --border: rgba(0, 0, 0, 0.08); }
+body {
+  font-size: var(--fs-body);
+  background-image: radial-gradient(circle, rgba(0, 0, 0, 0.06) 1px, transparent 1.1px);
+  background-size: 24px 24px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.t1 { font-weight: 700; }
+.t2 { font-weight: 700; }
+.t3 { font-weight: 700; }
+.t4 { font-weight: 700; }
+.t5 { font-weight: 700; }
+.t6 { font-weight: 600; }
+.badge { border: 1px solid var(--border); border-radius: 999px; }
+.method-pill { border: 1px solid var(--border); border-radius: 4px; }
+.topology-svg { width: 100%; min-width: 620px; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<svg class="topology-svg" viewBox="0 0 700 132">
+  <path d="M 128 66 L 194 66"></path>
+  <rect x="12" y="34" width="116" height="64" rx="8"></rect>
+  <rect x="194" y="34" width="132" height="64" rx="8"></rect>
+  <rect x="388" y="34" width="128" height="64" rx="8"></rect>
+  <text x="20" y="50" font-size="12">A</text><text x="20" y="68" font-size="11">a</text>
+  <text x="200" y="50" font-size="12">B</text><text x="200" y="68" font-size="11">b</text>
+  <text x="394" y="50" font-size="12">C</text><text x="394" y="68" font-size="11">c</text>
+</svg>
+<ol id="list"></ol>
+<script>
+function renderRows(items) {
+  const ul = document.getElementById('list');
+  items.forEach((it) => {
+    const li = document.createElement('li');
+    const b1 = document.createElement('span'); b1.className = 'badge';
+    const b2 = document.createElement('span'); b2.className = 'badge';
+    it.methods.forEach(() => {
+      const p = document.createElement('span'); p.className = 'method-pill'; li.appendChild(p);
+    });
+    li.appendChild(b1); li.appendChild(b2);
+    ul.appendChild(li);
+  });
+}
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rSmell = runNode(LINT_UI_SCRIPT, [fSmell]);
+  assert.equal(rSmell.status, 0, `审美坏味道为轻量 [提醒]，不应导致 Exit 1:\n${rSmell.stdout}`);
+  assert.match(rSmell.stdout, /\[提醒\].*过度滥用 font-weight: 700\/bold/);
+  assert.match(rSmell.stdout, /\[提醒\].*重复点阵底纹背景/);
+  assert.match(rSmell.stdout, /\[提醒\].*堆叠过量带边框圆角徽章\/药丸/);
+  assert.match(rSmell.stdout, /\[提醒\].*简笔画方框式 SVG 流程图/);
+
+  const fClean = path.join(tmpDir, 'ui-aesthetic-clean.html');
+  await writeFile(
+    fClean,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 14px; --border: rgba(255, 255, 255, 0.08); }
+body { font-size: var(--fs-body); background: #0D0E11; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.title { font-weight: 600; letter-spacing: -0.025em; }
+.row-title { font-weight: 500; }
+.tab-btn { font-weight: 500; }
+.kpi-num { font-weight: 600; letter-spacing: -0.03em; }
+.status-dot { width: 6px; height: 6px; border-radius: 50%; }
+.ruler-svg { width: 100%; min-width: 620px; }
+a:focus-visible { outline: 2px solid #7C8CE0; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<svg class="ruler-svg" viewBox="0 0 700 120">
+  <line x1="120" y1="20" x2="680" y2="20"></line>
+  <rect x="120" y="34" width="560" height="14" rx="4"></rect>
+  <rect x="120" y="64" width="220" height="14" rx="4"></rect>
+  <rect x="120" y="94" width="380" height="14" rx="4"></rect>
+  <text x="10" y="45" font-size="11">flag_a</text><text x="10" y="75" font-size="11">flag_b</text>
+  <text x="10" y="105" font-size="11">flag_c</text><text x="120" y="12" font-size="11">0</text>
+  <text x="400" y="12" font-size="11">50</text><text x="680" y="12" font-size="11">99</text>
+</svg>
+<ul><li><span class="status-dot"></span><span>正常</span><code>GET /api/v1</code></li></ul>
+</body></html>`,
+    'utf8',
+  );
+  const rClean = runNode(LINT_UI_SCRIPT, [fClean]);
+  assert.equal(rClean.status, 0, `Linear/Geist 纯净排版与定量 SVG 标尺应 0 失败:\n${rClean.stdout}`);
+  assert.match(rClean.stdout, /字重克制良好/);
+  assert.doesNotMatch(rClean.stdout, /\[提醒\]/, `干净 Linear 样板不应触发任何审美提醒:\n${rClean.stdout}`);
+});
+
+test('contrast.mjs: 深色模式下实心 --success/--warn/--danger 配白字（含 CSS 与 JS/SVG）对比度硬拦截', async () => {
+  const fBad = path.join(tmpDir, 'contrast-dark-status-bad.html');
+  await writeFile(
+    fBad,
+    `<!doctype html><html><head><style>
+:root {
+  --canvas: #FFFFFF; --surface: #F7F7F8; --ink: #111318; --ink-2: #525866;
+  --accent: #1F5E8C; --accent-on: #FFFFFF; --success: #15803D; --warn: #B45309; --danger: #B91C1C;
+}
+html[data-theme="dark"] {
+  --canvas: #0D0E11; --surface: #141519; --ink: #E8EBF0; --ink-2: #9AA1AE;
+  --accent: #5C8CF0; --accent-on: #FFFFFF; --success: #4ADE80; --warn: #FBBF24; --danger: #F87171;
+}
+.status-pill { background: var(--warn); color: #fff; }
+</style></head><body>
+<svg id="s" viewBox="0 0 200 60"><g id="layer"></g></svg>
+<script>
+const layer = document.getElementById('layer');
+layer.innerHTML = '<rect fill="var(--success)" width="40" height="16"/><text fill="var(--accent-on)">OK</text>';
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rBad = runNode(CONTRAST_SCRIPT, [fBad]);
+  assert.equal(rBad.status, 1, '深色模式下亮绿/亮琥珀实心底配纯白字必须 FAIL');
+  assert.match(rBad.stdout, /实心状态色配浅字.*--warn/);
+  assert.match(rBad.stdout, /实心状态色配浅字\(JS\/SVG\).*--success/);
+
+  const fGood = path.join(tmpDir, 'contrast-dark-status-good.html');
+  await writeFile(
+    fGood,
+    `<!doctype html><html><head><style>
+:root {
+  --canvas: #FFFFFF; --surface: #F7F7F8; --ink: #111318; --ink-2: #525866;
+  --accent: #1F5E8C; --accent-on: #FFFFFF; --success: #15803D; --success-on: #FFFFFF;
+}
+html[data-theme="dark"] {
+  --canvas: #0D0E11; --surface: #141519; --ink: #E8EBF0; --ink-2: #9AA1AE;
+  --accent: #2563EB; --accent-on: #FFFFFF; --success: #4ADE80; --success-on: #062814;
+}
+.status-pill { background: var(--success); color: var(--success-on); }
+</style></head><body></body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(CONTRAST_SCRIPT, [fGood]);
+  assert.equal(rGood.status, 0, `深色状态色使用专用高对比 --success-on 应通过:\n${rGood.stdout}`);
+});
+
+test('lint-ui.mjs: 运行期 JS 零报错底线（语法编译 + 未声明自由标识符拦截 + @globals 豁免）', async () => {
+  const fUndecl = path.join(tmpDir, 'ui-js-undecl-bad.html');
+  await writeFile(
+    fUndecl,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 14px; }
+body { font-size: var(--fs-body); scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body><script>
+(function () {
+  'use strict';
+  function initNodes() {
+    if (svgNodesInited) return;
+    svgNodesInited = true;
+  }
+  initNodes();
+})();
+</script></body></html>`,
+    'utf8',
+  );
+  const rUndecl = runNode(LINT_UI_SCRIPT, [fUndecl]);
+  assert.equal(rUndecl.status, 1, '漏声明 svgNodesInited 必须 FAIL');
+  assert.match(rUndecl.stdout, /未声明自由标识符.*svgNodesInited/);
+
+  const fSyntax = path.join(tmpDir, 'ui-js-syntax-bad.html');
+  await writeFile(
+    fSyntax,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 14px; }
+body { font-size: var(--fs-body); scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body><script>
+function broken( { return 1; }
+</script></body></html>`,
+    'utf8',
+  );
+  const rSyntax = runNode(LINT_UI_SCRIPT, [fSyntax]);
+  assert.equal(rSyntax.status, 1, '内联 JS 语法错误必须 FAIL');
+  assert.match(rSyntax.stdout, /内联 JS 语法校验失败/);
+
+  const fGood = path.join(tmpDir, 'ui-js-safe-good.html');
+  await writeFile(
+    fGood,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 14px; }
+body { font-size: var(--fs-body); scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body><script>
+/* @globals ExternalBridge */
+(function () {
+  'use strict';
+  let inited = false;
+  const cfg = { mode: 'strict', list: [1, 2, 3] };
+  const { mode, list: [first, ...rest] } = cfg;
+  const mapped = rest.map((x, idx) => \`\${mode}-\${first}-\${x + idx}\`);
+  if (typeof ExternalBridge !== 'undefined') ExternalBridge.send(mapped);
+  try { inited = true; } catch (err) { console.warn(err.message); }
+  return inited;
+})();
+</script></body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(LINT_UI_SCRIPT, [fGood]);
+  assert.equal(rGood.status, 0, `合法解构/模板/箭头函数/@globals 应通过:\n${rGood.stdout}`);
+  assert.match(rGood.stdout, /内联 JS 运行期安全静态校验通过/);
+});
+
+test('lint-ui.mjs: 手机断点藏图标误伤纯图标按钮拦截（.topbar-actions .icon 误伤 #themeToggle）与 :not(.btn-icon) 放行', async () => {
+  const fBad = path.join(tmpDir, 'ui-mobile-icon-bad.html');
+  await writeFile(
+    fBad,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 14px; }
+body { font-size: var(--fs-body); scrollbar-gutter: stable; overscroll-behavior: contain; }
+.icon-sun { display: block; }
+.icon-moon { display: none; }
+html[data-theme="dark"] .icon-sun { display: none; }
+html[data-theme="dark"] .icon-moon { display: block; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+@media (max-width: 640px) {
+  .topbar-actions .icon { display: none; }
+}
+</style></head><body>
+<div class="topbar-actions">
+  <button class="btn"><svg class="icon" viewBox="0 0 16 16"></svg>导出</button>
+  <button class="btn btn-icon" id="themeToggle" aria-label="切换主题">
+    <svg class="icon icon-sun" viewBox="0 0 16 16"></svg>
+    <svg class="icon icon-moon" viewBox="0 0 16 16"></svg>
+  </button>
+</div>
+</body></html>`,
+    'utf8',
+  );
+  const rBad = runNode(LINT_UI_SCRIPT, [fBad]);
+  assert.equal(rBad.status, 1, '手机断点 .topbar-actions .icon { display: none } 误伤纯图标按钮 #themeToggle 必须 FAIL');
+  assert.match(rBad.stdout, /手机断点藏图标误伤纯图标按钮.*#themeToggle/);
+
+  const fGood = path.join(tmpDir, 'ui-mobile-icon-good.html');
+  await writeFile(
+    fGood,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 14px; }
+body { font-size: var(--fs-body); scrollbar-gutter: stable; overscroll-behavior: contain; }
+.icon-sun { display: block; }
+.icon-moon { display: none; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+@media (max-width: 640px) {
+  .topbar-actions .btn:not(.btn-icon) .icon { display: none; }
+}
+</style></head><body>
+<div class="topbar-actions">
+  <button class="btn"><svg class="icon" viewBox="0 0 16 16"></svg>导出</button>
+  <button class="btn btn-icon" id="themeToggle" aria-label="切换主题">
+    <svg class="icon icon-sun" viewBox="0 0 16 16"></svg>
+  </button>
+</div>
+</body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(LINT_UI_SCRIPT, [fGood]);
+  assert.equal(rGood.status, 0, `:not(.btn-icon) 精确保护纯图标按钮应通过:\n${rGood.stdout}`);
+  assert.match(rGood.stdout, /手机断点未误伤纯图标按钮内部 <svg>/);
+});
+
+test('lint-ui.mjs: 核心控件 <12px 过密字号、range/number 触控热区、JS 动态子容器 SVG 等效字号与高频过渡控件 innerHTML 重建提醒', async () => {
+  const fBad = path.join(tmpDir, 'ui-density-touch-svg-bad.html');
+  await writeFile(
+    fBad,
+    `<!doctype html><html><head><style>
+:root { --fs-xs: 11px; --fs-body: 14px; }
+body { font-size: var(--fs-body); scrollbar-gutter: stable; overscroll-behavior: contain; }
+.btn { font-size: var(--fs-xs); transition: background-color 140ms ease; cursor: pointer; }
+.control { font-size: var(--fs-xs); }
+.search-input { font-size: var(--fs-xs); }
+.code-cell { font-size: var(--fs-xs); }
+.switch-input { transition: background-color 160ms ease; cursor: pointer; }
+.seg-btn { cursor: pointer; }
+.mode-btn { cursor: pointer; }
+.topo-svg { width: 100%; min-width: 480px; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+@media (max-width: 640px) {
+  .search-input { min-height: 44px; }
+}
+</style></head><body>
+<input type="range" id="simErrRange" min="0" max="20" value="1">
+<input type="number" class="control" id="qpsNum" value="100">
+<svg id="topoSvg" class="topo-svg" viewBox="0 0 680 320"><g id="nodesLayer"></g></svg>
+<div id="rail"></div>
+<script>
+const rail = document.getElementById('rail');
+const nodesLayer = document.getElementById('nodesLayer');
+function renderRail() {
+  rail.innerHTML = '<label><input type="checkbox" class="switch-input" data-focus-key="k1">启用</label>';
+}
+function renderNodes() {
+  nodesLayer.innerHTML = '<text x="20" y="20" font-size="10">S1</text>';
+}
+renderRail();
+renderNodes();
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rBad = runNode(LINT_UI_SCRIPT, [fBad]);
+  assert.equal(rBad.status, 1, '<12px 核心控件大面积使用与宽 SVG 真实渲染等效字号不足必须 FAIL');
+  assert.match(rBad.stdout, /核心正文\/按钮\/输入框\/代码区大面积使用 < 12px 过密字号/);
+  assert.match(rBad.stdout, /宽幅 SVG 窄屏字号过小.*#topoSvg/);
+  assert.match(rBad.stdout, /\[提醒\].*input\[type="range"\].*触控热区/);
+  assert.match(rBad.stdout, /\[提醒\].*input\[type="number"\].*触控热区/);
+  assert.match(rBad.stdout, /\[提醒\].*高频状态控件带 CSS transition.*renderRail\(\) 重建 \.switch-input/);
+  assert.match(rBad.stdout, /\[提醒\].*全站可点击控件过渡手感不统一/);
+
+  const fGood = path.join(tmpDir, 'ui-density-touch-svg-good.html');
+  await writeFile(
+    fGood,
+    `<!doctype html><html><head><style>
+:root { --fs-xs: 11px; --fs-sm: 12px; --fs-body: 14px; }
+body { font-size: var(--fs-body); scrollbar-gutter: stable; overscroll-behavior: contain; }
+.kicker { font-size: var(--fs-xs); }
+.btn { font-size: var(--fs-sm); transition: background-color 140ms ease; cursor: pointer; }
+.control { font-size: var(--fs-sm); }
+.search-input { font-size: var(--fs-sm); }
+.seg-btn { cursor: pointer; transition: color 140ms ease; }
+.mode-btn { cursor: pointer; transition: color 140ms ease; }
+.topo-svg { width: 100%; min-width: 600px; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+@media (max-width: 640px) {
+  input[type="range"], input[type="number"] { min-height: 44px; }
+}
+</style></head><body>
+<input type="range" id="simErrRange" min="0" max="20" value="1">
+<input type="number" class="control" id="qpsNum" value="100">
+<svg id="topoSvg" class="topo-svg" viewBox="0 0 680 320"><g id="nodesLayer"></g></svg>
+<script>
+const nodesLayer = document.getElementById('nodesLayer');
+function renderNodes() {
+  nodesLayer.innerHTML = '<text x="20" y="20" font-size="12">S1</text>';
+}
+renderNodes();
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(LINT_UI_SCRIPT, [fGood]);
+  assert.equal(rGood.status, 0, `合规字号/热区/SVG 等效字号/统一过渡应全部通过:\n${rGood.stdout}`);
+  assert.match(rGood.stdout, /正文与核心交互控件无 < 12px 过密字号/);
+  assert.match(rGood.stdout, /宽幅 SVG 窄屏等效字号可读/);
+  assert.doesNotMatch(rGood.stdout, /\[提醒\].*触控热区/);
+  assert.doesNotMatch(rGood.stdout, /\[提醒\].*过渡手感不统一/);
+});
+
+test('lint-ui.mjs: 静态 HTML 重复 id 与 JS 侧栏 innerHTML/cloneNode 克隆重复 id 拦截（含剥离 [id] 放行）', async () => {
+  const fStaticBad = path.join(tmpDir, 'ui-dup-id-static-bad.html');
+  await writeFile(
+    fStaticBad,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 14px; }
+body { font-size: var(--fs-body); scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<button id="exportBtn" data-id="exportBtn">导出</button>
+<button id="exportBtn">再导出</button>
+</body></html>`,
+    'utf8',
+  );
+  const rStaticBad = runNode(LINT_UI_SCRIPT, [fStaticBad]);
+  assert.equal(rStaticBad.status, 1, '静态 HTML 重复 id 必须 FAIL');
+  assert.match(rStaticBad.stdout, /静态 HTML 存在重复 id.*#exportBtn \(×2\)/);
+
+  const fCloneBad = path.join(tmpDir, 'ui-dup-id-clone-bad.html');
+  await writeFile(
+    fCloneBad,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 14px; }
+body { font-size: var(--fs-body); scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<aside><div id="sidebarScroll"><button id="sidebarNewBtn">新建</button></div></aside>
+<div id="mobileDrawer"></div>
+<script>
+const mobileDrawer = document.getElementById('mobileDrawer');
+function openMobileNav() {
+  mobileDrawer.innerHTML = document.getElementById('sidebarScroll').innerHTML;
+}
+openMobileNav();
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rCloneBad = runNode(LINT_UI_SCRIPT, [fCloneBad]);
+  assert.equal(rCloneBad.status, 1, 'JS innerHTML 直接复制含 id 桌面侧栏必须 FAIL');
+  assert.match(rCloneBad.stdout, /JS 克隆含 id 容器将产生运行期重复 id.*#sidebarScroll.*#sidebarNewBtn/);
+
+  const fCloneNodeGood = path.join(tmpDir, 'ui-dup-id-clone-good.html');
+  await writeFile(
+    fCloneNodeGood,
+    `<!doctype html><html><head><style>
+:root { --fs-body: 14px; }
+body { font-size: var(--fs-body); scrollbar-gutter: stable; overscroll-behavior: contain; }
+a:focus-visible { outline: 2px solid #1F5E8C; }
+@media (prefers-reduced-motion: no-preference) {}
+</style></head><body>
+<aside><div id="sidebarScroll"><button id="sidebarNewBtn" data-action="new">新建</button></div></aside>
+<div id="mobileDrawer"></div>
+<script>
+const sidebarScroll = document.getElementById('sidebarScroll');
+const mobileDrawer = document.getElementById('mobileDrawer');
+function openMobileNav() {
+  const clone = sidebarScroll.cloneNode(true);
+  clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+  mobileDrawer.replaceChildren(clone);
+}
+openMobileNav();
+</script>
+</body></html>`,
+    'utf8',
+  );
+  const rGood = runNode(LINT_UI_SCRIPT, [fCloneNodeGood]);
+  assert.equal(rGood.status, 0, `剥离后代 [id] 后克隆应放行:\n${rGood.stdout}`);
+  assert.match(rGood.stdout, /DOM id 唯一性校验通过/);
 });
 
 // ==================== 3. lint-slides.mjs 测试 ====================
